@@ -1,0 +1,107 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>HAB 05 · Recorrido de la habitación</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { height: 100%; background: #111; color: #eee; font-family: "Bahnschrift", "Segoe UI", system-ui, sans-serif; overflow: hidden; }
+  #stage { position: fixed; inset: 0; overflow: hidden; cursor: grab; touch-action: none; }
+  #stage.drag { cursor: grabbing; }
+  #stage img { position: absolute; left: 0; top: 0; transform-origin: 0 0; user-select: none; -webkit-user-drag: none; opacity: 0; transition: opacity .35s; }
+  #stage img.on { opacity: 1; }
+  header { position: fixed; top: 0; left: 0; right: 0; padding: 14px 20px; display: flex; justify-content: space-between; align-items: center; background: linear-gradient(#000a, #0000); pointer-events: none; }
+  header h1 { font-size: 15px; font-weight: 600; letter-spacing: .12em; text-transform: uppercase; }
+  header span { font-size: 13px; opacity: .8; }
+  .nav { position: fixed; top: 50%; transform: translateY(-50%); width: 52px; height: 52px; border-radius: 50%; border: 0; background: #0008; color: #fff; font-size: 26px; cursor: pointer; }
+  .nav:hover { background: #000c; }
+  #prev { left: 16px; } #next { right: 16px; }
+  footer { position: fixed; bottom: 0; left: 0; right: 0; padding: 12px; display: flex; gap: 10px; justify-content: center; background: linear-gradient(#0000, #000b); }
+  footer button { border: 2px solid transparent; border-radius: 6px; overflow: hidden; background: none; cursor: pointer; opacity: .6; width: 120px; }
+  footer button.on { border-color: #e8a46a; opacity: 1; }
+  footer button img { display: block; width: 100%; aspect-ratio: 4/3; object-fit: cover; }
+  footer button small { display: block; font-size: 11px; color: #eee; padding: 4px 2px; background: #000a; }
+  #help { position: fixed; top: 46px; right: 20px; font-size: 12px; opacity: .7; text-align: right; pointer-events: none; }
+  @media (max-width: 640px) { footer button { width: 70px; } footer button small { display: none; } .nav { width: 40px; height: 40px; font-size: 20px; } #help { display: none; } }
+</style>
+</head>
+<body>
+<div id="stage"></div>
+<header><h1>HAB 05 · Recorrido de la habitación</h1><span id="name"></span></header>
+<div id="help">Rueda o pellizco: zoom · Arrastrar: mover · Doble clic: tamaño real · ← →: cambiar vista</div>
+<button class="nav" id="prev" aria-label="Vista anterior">‹</button>
+<button class="nav" id="next" aria-label="Vista siguiente">›</button>
+<footer id="thumbs"></footer>
+<script>
+const VIEWS = [
+  { src: "fotos/IMG_0776.PNG", name: "Mueble TV y estudio" },
+  { src: "fotos/IMG_0769.PNG", name: "Mueble TV y ventana" },
+  { src: "fotos/IMG_0775.PNG", name: "Ventana y cama" },
+  { src: "fotos/IMG_0774.PNG", name: "Camarote y armario" },
+];
+const stage = document.getElementById("stage");
+const thumbs = document.getElementById("thumbs");
+const imgs = VIEWS.map((v, i) => {
+  const im = new Image(); im.src = v.src; im.alt = v.name; im.decoding = "async";
+  im.onload = () => { if (i === cur) fit(); };
+  stage.appendChild(im);
+  const b = document.createElement("button");
+  b.innerHTML = `<img src="${v.src}" alt=""><small>${v.name}</small>`;
+  b.onclick = () => show(i);
+  thumbs.appendChild(b);
+  return im;
+});
+let cur = 0, s = 1, x = 0, y = 0;
+const fitScale = im => Math.min(innerWidth / im.naturalWidth, innerHeight / im.naturalHeight);
+function apply() { imgs[cur].style.transform = `translate(${x}px,${y}px) scale(${s})`; }
+function fit() {
+  const im = imgs[cur]; if (!im.naturalWidth) return;
+  s = fitScale(im); x = (innerWidth - im.naturalWidth * s) / 2; y = (innerHeight - im.naturalHeight * s) / 2; apply();
+}
+function zoomAt(f, cx, cy) {
+  const im = imgs[cur], min = fitScale(im), max = 6;
+  const ns = Math.max(min, Math.min(max, s * f)); f = ns / s;
+  x = cx - (cx - x) * f; y = cy - (cy - y) * f; s = ns;
+  if (s === min) { fit(); return; }
+  apply();
+}
+function show(i) {
+  cur = (i + VIEWS.length) % VIEWS.length;
+  imgs.forEach((im, k) => im.classList.toggle("on", k === cur));
+  [...thumbs.children].forEach((b, k) => b.classList.toggle("on", k === cur));
+  document.getElementById("name").textContent = `${cur + 1} / ${VIEWS.length} · ${VIEWS[cur].name}`;
+  fit();
+}
+document.getElementById("prev").onclick = () => show(cur - 1);
+document.getElementById("next").onclick = () => show(cur + 1);
+addEventListener("keydown", e => { if (e.key === "ArrowLeft") show(cur - 1); if (e.key === "ArrowRight") show(cur + 1); if (e.key === "Escape") fit(); });
+addEventListener("resize", fit);
+stage.addEventListener("wheel", e => { e.preventDefault(); zoomAt(Math.exp(-e.deltaY * 0.0015), e.clientX, e.clientY); }, { passive: false });
+stage.addEventListener("dblclick", e => {
+  const im = imgs[cur];
+  if (s > fitScale(im) + 1e-3) fit(); else zoomAt(1 / s, e.clientX, e.clientY);
+});
+const pts = new Map(); let lastDist = 0;
+stage.addEventListener("pointerdown", e => { stage.setPointerCapture(e.pointerId); pts.set(e.pointerId, [e.clientX, e.clientY]); stage.classList.add("drag"); });
+stage.addEventListener("pointermove", e => {
+  if (!pts.has(e.pointerId)) return;
+  const [px, py] = pts.get(e.pointerId); pts.set(e.pointerId, [e.clientX, e.clientY]);
+  if (pts.size === 2) {
+    const [a, b] = [...pts.values()], d = Math.hypot(a[0] - b[0], a[1] - b[1]);
+    if (lastDist) zoomAt(d / lastDist, (a[0] + b[0]) / 2, (a[1] + b[1]) / 2);
+    lastDist = d;
+  } else if (s > fitScale(imgs[cur]) + 1e-3) { x += e.clientX - px; y += e.clientY - py; apply(); }
+});
+const up = e => { pts.delete(e.pointerId); lastDist = 0; if (!pts.size) stage.classList.remove("drag"); };
+stage.addEventListener("pointerup", up); stage.addEventListener("pointercancel", up);
+let sx = 0;
+stage.addEventListener("touchstart", e => { sx = e.touches[0].clientX; }, { passive: true });
+stage.addEventListener("touchend", e => {
+  const dx = e.changedTouches[0].clientX - sx;
+  if (e.touches.length === 0 && Math.abs(dx) > 60 && s <= fitScale(imgs[cur]) + 1e-3) show(cur + (dx < 0 ? 1 : -1));
+}, { passive: true });
+show(0);
+</script>
+</body>
+</html>
