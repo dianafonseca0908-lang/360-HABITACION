@@ -3,104 +3,148 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
-<title>HAB 05 · Recorrido de la habitación</title>
+<title>HAB 05 · Recorrido 360°</title>
 <style>
   * { box-sizing: border-box; margin: 0; padding: 0; }
   html, body { height: 100%; background: #111; color: #eee; font-family: "Bahnschrift", "Segoe UI", system-ui, sans-serif; overflow: hidden; }
-  #stage { position: fixed; inset: 0; overflow: hidden; cursor: grab; touch-action: none; }
-  #stage.drag { cursor: grabbing; }
-  #stage img { position: absolute; left: 0; top: 0; transform-origin: 0 0; user-select: none; -webkit-user-drag: none; opacity: 0; transition: opacity .35s; }
-  #stage img.on { opacity: 1; }
-  header { position: fixed; top: 0; left: 0; right: 0; padding: 14px 20px; display: flex; justify-content: space-between; align-items: center; background: linear-gradient(#000a, #0000); pointer-events: none; }
+  canvas { position: fixed; inset: 0; width: 100%; height: 100%; display: block; cursor: grab; touch-action: none; }
+  canvas.drag { cursor: grabbing; }
+  header { position: fixed; top: 0; left: 0; right: 0; padding: 14px 20px; display: flex; justify-content: space-between; align-items: center; gap: 12px; background: linear-gradient(#000a, #0000); pointer-events: none; }
   header h1 { font-size: 15px; font-weight: 600; letter-spacing: .12em; text-transform: uppercase; }
-  header span { font-size: 13px; opacity: .8; }
-  .nav { position: fixed; top: 50%; transform: translateY(-50%); width: 52px; height: 52px; border-radius: 50%; border: 0; background: #0008; color: #fff; font-size: 26px; cursor: pointer; }
-  .nav:hover { background: #000c; }
-  #prev { left: 16px; } #next { right: 16px; }
-  footer { position: fixed; bottom: 0; left: 0; right: 0; padding: 12px; display: flex; gap: 10px; justify-content: center; background: linear-gradient(#0000, #000b); }
-  footer button { border: 2px solid transparent; border-radius: 6px; overflow: hidden; background: none; cursor: pointer; opacity: .6; width: 120px; }
+  header a, header button { pointer-events: auto; color: #e8a46a; font: inherit; font-size: 13px; text-decoration: none; border: 1px solid #e8a46a; border-radius: 16px; padding: 5px 12px; background: #0006; cursor: pointer; }
+  header .tools { display: flex; gap: 8px; }
+  #help { position: fixed; top: 52px; right: 20px; font-size: 12px; opacity: .7; text-align: right; pointer-events: none; }
+  footer { position: fixed; bottom: 0; left: 0; right: 0; padding: 14px; display: flex; gap: 10px; justify-content: center; background: linear-gradient(#0000, #000b); }
+  footer button { border: 2px solid transparent; border-radius: 8px; overflow: hidden; background: none; cursor: pointer; opacity: .6; width: 170px; color: #eee; }
   footer button.on { border-color: #e8a46a; opacity: 1; }
-  footer button img { display: block; width: 100%; aspect-ratio: 4/3; object-fit: cover; }
-  footer button small { display: block; font-size: 11px; color: #eee; padding: 4px 2px; background: #000a; }
-  #help { position: fixed; top: 46px; right: 20px; font-size: 12px; opacity: .7; text-align: right; pointer-events: none; }
-  @media (max-width: 640px) { footer button { width: 70px; } footer button small { display: none; } .nav { width: 40px; height: 40px; font-size: 20px; } #help { display: none; } }
+  footer button img { display: block; width: 100%; aspect-ratio: 2/1; object-fit: cover; }
+  footer button small { display: block; font-size: 12px; padding: 5px 2px; background: #000a; }
+  #load { position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%); font-size: 14px; background: #000b; padding: 10px 18px; border-radius: 20px; pointer-events: none; transition: opacity .3s; }
+  #err { position: fixed; inset: 0; display: none; align-items: center; justify-content: center; text-align: center; padding: 30px; font-size: 15px; }
+  @media (max-width: 640px) { footer button { width: 120px; } #help { display: none; } header h1 { font-size: 12px; } }
 </style>
 </head>
 <body>
-<div id="stage"></div>
-<header><h1>HAB 05 · Recorrido de la habitación</h1><span id="name"></span></header>
-<div id="help">Rueda o pellizco: zoom · Arrastrar: mover · Doble clic: tamaño real · ← →: cambiar vista</div>
-<button class="nav" id="prev" aria-label="Vista anterior">‹</button>
-<button class="nav" id="next" aria-label="Vista siguiente">›</button>
+<canvas id="c"></canvas>
+<header>
+  <h1>HAB 05 · Recorrido 360°</h1>
+  <div class="tools"><button id="fs" type="button">Pantalla completa</button><a href="fotos.html">Fotos</a></div>
+</header>
+<div id="help">Arrastrar: mirar alrededor · Rueda o pellizco: zoom · ← → ↑ ↓: girar</div>
+<div id="load">Cargando panorama…</div>
+<div id="err">Este navegador no puede mostrar el 360° (WebGL desactivado).</div>
 <footer id="thumbs"></footer>
 <script>
-const VIEWS = [
-  { src: "fotos/IMG_0776.PNG", name: "Mueble TV y estudio" },
-  { src: "fotos/IMG_0769.PNG", name: "Mueble TV y ventana" },
-  { src: "fotos/IMG_0775.PNG", name: "Ventana y cama" },
-  { src: "fotos/IMG_0774.PNG", name: "Camarote y armario" },
+const PANOS = [
+  { name: "Centro de la habitación", base: "360/PANO_01_CENTRO" },
+  { name: "Entrada", base: "360/PANO_02_ENTRADA" },
 ];
-const stage = document.getElementById("stage");
+const canvas = document.getElementById("c");
+const gl = canvas.getContext("webgl", { antialias: false }) || canvas.getContext("experimental-webgl");
+const loadEl = document.getElementById("load");
+if (!gl) { document.getElementById("err").style.display = "flex"; loadEl.style.display = "none"; throw new Error("sin WebGL"); }
+const big = gl.getParameter(gl.MAX_TEXTURE_SIZE) >= 8192;
+
+const vs = "attribute vec2 p; varying vec2 v; void main(){ v = p; gl_Position = vec4(p, 0.0, 1.0); }";
+const fs = `precision highp float;
+varying vec2 v; uniform sampler2D t; uniform float yaw, pitch, tf, asp;
+const float PI = 3.14159265358979;
+void main(){
+  vec3 d = normalize(vec3(v.x * tf * asp, v.y * tf, -1.0));
+  float cp = cos(pitch), sp = sin(pitch);
+  d = vec3(d.x, d.y * cp + d.z * sp, -d.y * sp + d.z * cp);
+  float cy = cos(yaw), sy = sin(yaw);
+  d = vec3(d.x * cy - d.z * sy, d.y, d.x * sy + d.z * cy);
+  float lon = atan(d.x, -d.z), lat = asin(clamp(d.y, -1.0, 1.0));
+  gl_FragColor = texture2D(t, vec2(lon / (2.0 * PI) + 0.5, 0.5 - lat / PI));
+}`;
+function sh(type, src) { const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s); return s; }
+const prog = gl.createProgram();
+gl.attachShader(prog, sh(gl.VERTEX_SHADER, vs)); gl.attachShader(prog, sh(gl.FRAGMENT_SHADER, fs));
+gl.linkProgram(prog); gl.useProgram(prog);
+gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
+gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
+const loc = gl.getAttribLocation(prog, "p"); gl.enableVertexAttribArray(loc); gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
+const U = n => gl.getUniformLocation(prog, n);
+const uYaw = U("yaw"), uPitch = U("pitch"), uTf = U("tf"), uAsp = U("asp");
+const tex = gl.createTexture();
+gl.bindTexture(gl.TEXTURE_2D, tex);
+gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.REPEAT);
+gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([17, 17, 17, 255]));
+
+let yaw = 0, pitch = 0, fov = 90, cur = -1, token = 0, dirty = true;
+const rad = Math.PI / 180;
+function draw() {
+  const dpr = Math.min(devicePixelRatio || 1, 2);
+  const w = Math.round(innerWidth * dpr), h = Math.round(innerHeight * dpr);
+  if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; gl.viewport(0, 0, w, h); }
+  gl.uniform1f(uYaw, yaw); gl.uniform1f(uPitch, pitch);
+  gl.uniform1f(uTf, Math.tan(fov * rad / 2)); gl.uniform1f(uAsp, w / h);
+  gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+}
+(function loop() { if (dirty) { draw(); dirty = false; } requestAnimationFrame(loop); })();
+addEventListener("resize", () => dirty = true);
+
+function upload(img) { gl.bindTexture(gl.TEXTURE_2D, tex); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, img); dirty = true; }
+function loadImg(src) { return new Promise((ok, ko) => { const im = new Image(); im.onload = () => ok(im); im.onerror = ko; im.src = src; }); }
+async function show(i) {
+  if (i === cur) return;
+  cur = i; const my = ++token;
+  [...thumbs.children].forEach((b, k) => b.classList.toggle("on", k === i));
+  loadEl.style.opacity = 1; loadEl.textContent = "Cargando panorama…";
+  try {
+    const small = await loadImg(PANOS[i].base + "_4k.jpg");
+    if (my !== token) return;
+    upload(small); yaw = 0; pitch = 0; fov = 90;
+    if (big) {
+      loadEl.textContent = "Cargando alta resolución (8K)…";
+      const full = await loadImg(PANOS[i].base + "_8k.jpg");
+      if (my !== token) return;
+      upload(full);
+    }
+    loadEl.style.opacity = 0;
+  } catch (e) { if (my === token) loadEl.textContent = "No se pudo cargar el panorama"; }
+}
+
 const thumbs = document.getElementById("thumbs");
-const imgs = VIEWS.map((v, i) => {
-  const im = new Image(); im.src = v.src; im.alt = v.name; im.decoding = "async";
-  im.onload = () => { if (i === cur) fit(); };
-  stage.appendChild(im);
+PANOS.forEach((p, i) => {
   const b = document.createElement("button");
-  b.innerHTML = `<img src="${v.src}" alt=""><small>${v.name}</small>`;
+  b.innerHTML = `<img src="${p.base}_4k.jpg" alt=""><small>${p.name}</small>`;
   b.onclick = () => show(i);
   thumbs.appendChild(b);
-  return im;
 });
-let cur = 0, s = 1, x = 0, y = 0;
-const fitScale = im => Math.min(innerWidth / im.naturalWidth, innerHeight / im.naturalHeight);
-function apply() { imgs[cur].style.transform = `translate(${x}px,${y}px) scale(${s})`; }
-function fit() {
-  const im = imgs[cur]; if (!im.naturalWidth) return;
-  s = fitScale(im); x = (innerWidth - im.naturalWidth * s) / 2; y = (innerHeight - im.naturalHeight * s) / 2; apply();
-}
-function zoomAt(f, cx, cy) {
-  const im = imgs[cur], min = fitScale(im), max = 6;
-  const ns = Math.max(min, Math.min(max, s * f)); f = ns / s;
-  x = cx - (cx - x) * f; y = cy - (cy - y) * f; s = ns;
-  if (s === min) { fit(); return; }
-  apply();
-}
-function show(i) {
-  cur = (i + VIEWS.length) % VIEWS.length;
-  imgs.forEach((im, k) => im.classList.toggle("on", k === cur));
-  [...thumbs.children].forEach((b, k) => b.classList.toggle("on", k === cur));
-  document.getElementById("name").textContent = `${cur + 1} / ${VIEWS.length} · ${VIEWS[cur].name}`;
-  fit();
-}
-document.getElementById("prev").onclick = () => show(cur - 1);
-document.getElementById("next").onclick = () => show(cur + 1);
-addEventListener("keydown", e => { if (e.key === "ArrowLeft") show(cur - 1); if (e.key === "ArrowRight") show(cur + 1); if (e.key === "Escape") fit(); });
-addEventListener("resize", fit);
-stage.addEventListener("wheel", e => { e.preventDefault(); zoomAt(Math.exp(-e.deltaY * 0.0015), e.clientX, e.clientY); }, { passive: false });
-stage.addEventListener("dblclick", e => {
-  const im = imgs[cur];
-  if (s > fitScale(im) + 1e-3) fit(); else zoomAt(1 / s, e.clientX, e.clientY);
-});
+
+const clampPitch = () => { pitch = Math.max(-89 * rad, Math.min(89 * rad, pitch)); };
+const zoom = f => { fov = Math.max(30, Math.min(110, fov * f)); dirty = true; };
 const pts = new Map(); let lastDist = 0;
-stage.addEventListener("pointerdown", e => { stage.setPointerCapture(e.pointerId); pts.set(e.pointerId, [e.clientX, e.clientY]); stage.classList.add("drag"); });
-stage.addEventListener("pointermove", e => {
+canvas.addEventListener("pointerdown", e => { canvas.setPointerCapture(e.pointerId); pts.set(e.pointerId, [e.clientX, e.clientY]); canvas.classList.add("drag"); });
+canvas.addEventListener("pointermove", e => {
   if (!pts.has(e.pointerId)) return;
   const [px, py] = pts.get(e.pointerId); pts.set(e.pointerId, [e.clientX, e.clientY]);
   if (pts.size === 2) {
     const [a, b] = [...pts.values()], d = Math.hypot(a[0] - b[0], a[1] - b[1]);
-    if (lastDist) zoomAt(d / lastDist, (a[0] + b[0]) / 2, (a[1] + b[1]) / 2);
-    lastDist = d;
-  } else if (s > fitScale(imgs[cur]) + 1e-3) { x += e.clientX - px; y += e.clientY - py; apply(); }
+    if (lastDist) zoom(lastDist / d);
+    lastDist = d; return;
+  }
+  const k = Math.tan(fov * rad / 2) * 2 / innerHeight;
+  yaw -= (e.clientX - px) * k; pitch -= (e.clientY - py) * k; clampPitch(); dirty = true;
 });
-const up = e => { pts.delete(e.pointerId); lastDist = 0; if (!pts.size) stage.classList.remove("drag"); };
-stage.addEventListener("pointerup", up); stage.addEventListener("pointercancel", up);
-let sx = 0;
-stage.addEventListener("touchstart", e => { sx = e.touches[0].clientX; }, { passive: true });
-stage.addEventListener("touchend", e => {
-  const dx = e.changedTouches[0].clientX - sx;
-  if (e.touches.length === 0 && Math.abs(dx) > 60 && s <= fitScale(imgs[cur]) + 1e-3) show(cur + (dx < 0 ? 1 : -1));
-}, { passive: true });
+const up = e => { pts.delete(e.pointerId); lastDist = 0; if (!pts.size) canvas.classList.remove("drag"); };
+canvas.addEventListener("pointerup", up); canvas.addEventListener("pointercancel", up);
+canvas.addEventListener("wheel", e => { e.preventDefault(); zoom(Math.exp(e.deltaY * 0.001)); }, { passive: false });
+addEventListener("keydown", e => {
+  const s = 5 * rad;
+  if (e.key === "ArrowLeft") yaw -= s; else if (e.key === "ArrowRight") yaw += s;
+  else if (e.key === "ArrowUp") pitch -= s; else if (e.key === "ArrowDown") pitch += s;
+  else if (e.key === "+") zoom(0.9); else if (e.key === "-") zoom(1.1); else return;
+  clampPitch(); dirty = true;
+});
+document.getElementById("fs").onclick = () => {
+  if (document.fullscreenElement) document.exitFullscreen(); else document.documentElement.requestFullscreen?.();
+};
 show(0);
 </script>
 </body>
