@@ -4,6 +4,13 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
 <title>HAB 05 · Recorrido 360°</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon-192.png">
+<link rel="apple-touch-icon" href="icon-192.png">
+<meta name="theme-color" content="#111111">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <style>
   * { box-sizing: border-box; margin: 0; padding: 0; }
   html, body { height: 100%; background: #111; color: #eee; font-family: "Bahnschrift", "Segoe UI", system-ui, sans-serif; overflow: hidden; }
@@ -27,6 +34,20 @@
   body.split header, body.split footer, body.split #help { display: none; }
   body.split #exit, body.split #split-line { display: block; }
   [hidden] { display: none !important; }
+  #toast { position: fixed; left: 50%; bottom: 150px; transform: translateX(-50%); background: #000c; padding: 9px 16px; border-radius: 18px; font-size: 14px; opacity: 0; transition: opacity .3s; pointer-events: none; }
+  /* Tablet: botones y miniaturas más grandes para el dedo */
+  @media (pointer: coarse) and (min-width: 700px) {
+    header { padding: 18px 24px; }
+    header h1 { font-size: 18px; }
+    header a, header button { font-size: 16px; padding: 9px 18px; border-radius: 22px; }
+    header .tools { gap: 12px; }
+    #help { top: 72px; font-size: 14px; }
+    footer { padding: 18px; gap: 16px; }
+    footer button { width: 230px; border-width: 3px; }
+    footer button small { font-size: 15px; padding: 8px 4px; }
+    #load { font-size: 17px; }
+    #toast { bottom: 200px; font-size: 16px; }
+  }
   @media (max-width: 640px) { footer button { width: 120px; } #help { display: none; } header h1 { font-size: 12px; } }
 </style>
 </head>
@@ -37,6 +58,7 @@
   <div class="tools">
     <button id="vr" type="button" hidden>Ver en VR</button>
     <button id="gyro" type="button" hidden>Mover con el celular</button>
+    <button id="offline" type="button" hidden>Guardar sin internet</button>
     <button id="fs" type="button">Pantalla completa</button>
     <a href="fotos.html">Fotos</a>
   </div>
@@ -46,6 +68,7 @@
 <div id="err">Este navegador no puede mostrar el 360° (WebGL desactivado).</div>
 <div id="split-line"></div>
 <button id="exit" type="button">Salir de VR</button>
+<div id="toast"></div>
 <footer id="thumbs"></footer>
 <script>
 const PANOS = [
@@ -234,7 +257,52 @@ function gyroStop() {
   if (gyroQ) { yaw = heading(q); pitch = -Math.asin(Math.max(-1, Math.min(1, f[1]))); clampPitch(); }
   gyroQ = null; dirty = true;
 }
-if (isPhone) { gyroBtn.hidden = false; gyroBtn.onclick = () => gyroOn ? gyroStop() : gyroStart(); }
+const isTablet = isPhone && Math.min(screen.width, screen.height) >= 600;
+if (isTablet) gyroBtn.textContent = "Mover con la tablet";
+if (matchMedia("(pointer: coarse)").matches)
+  document.getElementById("help").textContent = "Deslizar el dedo: mirar alrededor · Pellizcar: zoom";
+if (isPhone) {
+  gyroBtn.onclick = () => gyroOn ? gyroStop() : gyroStart();
+  if (typeof DeviceOrientationEvent.requestPermission === "function") gyroBtn.hidden = false; // iPhone/iPad: se sabe al dar permiso
+  else { // Android: solo se muestra si el sensor realmente envía datos
+    const probe = e => { if (e.alpha != null) { gyroBtn.hidden = false; removeEventListener("deviceorientation", probe); } };
+    addEventListener("deviceorientation", probe);
+    setTimeout(() => removeEventListener("deviceorientation", probe), 3000);
+  }
+}
+
+// ---- Mensajes cortos en pantalla ----
+const toastEl = document.getElementById("toast"); let toastT;
+function toast(msg, ms = 2500) { toastEl.textContent = msg; toastEl.style.opacity = 1; clearTimeout(toastT); if (ms) toastT = setTimeout(() => toastEl.style.opacity = 0, ms); }
+
+// ---- Que la pantalla no se apague mientras se muestra el recorrido ----
+let wake = null;
+async function keepAwake() { try { if ("wakeLock" in navigator && !wake && document.visibilityState === "visible") { wake = await navigator.wakeLock.request("screen"); wake.addEventListener("release", () => wake = null); } } catch (err) {} }
+addEventListener("pointerdown", keepAwake);
+document.addEventListener("visibilitychange", keepAwake);
+
+// ---- Funcionar sin internet: guarda la página y los tres panoramas en el dispositivo ----
+if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});
+const offBtn = document.getElementById("offline");
+async function saveOffline() {
+  if (!("caches" in window)) { toast("Este navegador no permite guardar sin internet."); return; }
+  offBtn.disabled = true;
+  const files = ["./", "index.html", "manifest.webmanifest", "icon-192.png", "icon-512.png"];
+  PANOS.forEach(p => { files.push(p.base + "_4k.jpg"); if (big) files.push(p.base + "_8k.jpg"); });
+  try {
+    const c = await caches.open("hab05-v1");
+    for (let k = 0; k < files.length; k++) {
+      toast(`Guardando para usar sin internet… ${k + 1} de ${files.length}`, 0);
+      if (!(await c.match(files[k]))) await c.add(files[k]);
+    }
+    localStorage.setItem("hab05-offline", "1");
+    offBtn.textContent = "Guardado ✓"; toast("Listo: el recorrido ya funciona sin internet en este dispositivo.", 4000);
+  } catch (err) { offBtn.disabled = false; toast("No se pudo guardar. Revise la conexión e intente de nuevo.", 4000); }
+}
+if (isPhone && "serviceWorker" in navigator) {
+  offBtn.hidden = false; offBtn.onclick = saveOffline;
+  if (localStorage.getItem("hab05-offline")) offBtn.textContent = "Guardado ✓";
+}
 
 // ---- Gafas tipo Cardboard sin WebXR (iPhone): pantalla dividida + giroscopio ----
 async function enterSplit() {
