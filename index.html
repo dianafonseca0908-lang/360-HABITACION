@@ -11,8 +11,9 @@
   canvas.drag { cursor: grabbing; }
   header { position: fixed; top: 0; left: 0; right: 0; padding: 14px 20px; display: flex; justify-content: space-between; align-items: center; gap: 12px; background: linear-gradient(#000a, #0000); pointer-events: none; }
   header h1 { font-size: 15px; font-weight: 600; letter-spacing: .12em; text-transform: uppercase; }
-  header a, header button { pointer-events: auto; color: #e8a46a; font: inherit; font-size: 13px; text-decoration: none; border: 1px solid #e8a46a; border-radius: 16px; padding: 5px 12px; background: #0006; cursor: pointer; }
-  header .tools { display: flex; gap: 8px; }
+  header a, header button, #exit { pointer-events: auto; color: #e8a46a; font: inherit; font-size: 13px; text-decoration: none; border: 1px solid #e8a46a; border-radius: 16px; padding: 5px 12px; background: #0006; cursor: pointer; }
+  header button.on { background: #e8a46a; color: #111; }
+  header .tools { display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
   #help { position: fixed; top: 52px; right: 20px; font-size: 12px; opacity: .7; text-align: right; pointer-events: none; }
   footer { position: fixed; bottom: 0; left: 0; right: 0; padding: 14px; display: flex; gap: 10px; justify-content: center; background: linear-gradient(#0000, #000b); }
   footer button { border: 2px solid transparent; border-radius: 8px; overflow: hidden; background: none; cursor: pointer; opacity: .6; width: 170px; color: #eee; }
@@ -21,6 +22,11 @@
   footer button small { display: block; font-size: 12px; padding: 5px 2px; background: #000a; }
   #load { position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%); font-size: 14px; background: #000b; padding: 10px 18px; border-radius: 20px; pointer-events: none; transition: opacity .3s; }
   #err { position: fixed; inset: 0; display: none; align-items: center; justify-content: center; text-align: center; padding: 30px; font-size: 15px; }
+  #exit { position: fixed; top: 12px; left: 50%; transform: translateX(-50%); display: none; }
+  #split-line { position: fixed; top: 0; bottom: 0; left: 50%; width: 2px; margin-left: -1px; background: #000; display: none; pointer-events: none; }
+  body.split header, body.split footer, body.split #help { display: none; }
+  body.split #exit, body.split #split-line { display: block; }
+  [hidden] { display: none !important; }
   @media (max-width: 640px) { footer button { width: 120px; } #help { display: none; } header h1 { font-size: 12px; } }
 </style>
 </head>
@@ -28,11 +34,18 @@
 <canvas id="c"></canvas>
 <header>
   <h1>HAB 05 · Recorrido 360°</h1>
-  <div class="tools"><button id="fs" type="button">Pantalla completa</button><a href="fotos.html">Fotos</a></div>
+  <div class="tools">
+    <button id="vr" type="button" hidden>Ver en VR</button>
+    <button id="gyro" type="button" hidden>Mover con el celular</button>
+    <button id="fs" type="button">Pantalla completa</button>
+    <a href="fotos.html">Fotos</a>
+  </div>
 </header>
 <div id="help">Arrastrar: mirar alrededor · Rueda o pellizco: zoom · ← → ↑ ↓: girar</div>
 <div id="load">Cargando panorama…</div>
 <div id="err">Este navegador no puede mostrar el 360° (WebGL desactivado).</div>
+<div id="split-line"></div>
+<button id="exit" type="button">Salir de VR</button>
 <footer id="thumbs"></footer>
 <script>
 const PANOS = [
@@ -41,21 +54,19 @@ const PANOS = [
   { name: "Baño", base: "360/PANO_03_BANO" },
 ];
 const canvas = document.getElementById("c");
-const gl = canvas.getContext("webgl", { antialias: false }) || canvas.getContext("experimental-webgl");
+const gl = canvas.getContext("webgl", { antialias: false, xrCompatible: true }) || canvas.getContext("experimental-webgl");
 const loadEl = document.getElementById("load");
 if (!gl) { document.getElementById("err").style.display = "flex"; loadEl.style.display = "none"; throw new Error("sin WebGL"); }
 const big = gl.getParameter(gl.MAX_TEXTURE_SIZE) >= 8192;
 
+// El shader recibe la rotación de la cámara (R) y los bordes del encuadre en tangentes (fr = izq, der, abajo, arriba).
 const vs = "attribute vec2 p; varying vec2 v; void main(){ v = p; gl_Position = vec4(p, 0.0, 1.0); }";
 const fs = `precision highp float;
-varying vec2 v; uniform sampler2D t; uniform float yaw, pitch, tf, asp;
+varying vec2 v; uniform sampler2D t; uniform mat3 R; uniform vec4 fr;
 const float PI = 3.14159265358979;
 void main(){
-  vec3 d = normalize(vec3(v.x * tf * asp, v.y * tf, -1.0));
-  float cp = cos(pitch), sp = sin(pitch);
-  d = vec3(d.x, d.y * cp + d.z * sp, -d.y * sp + d.z * cp);
-  float cy = cos(yaw), sy = sin(yaw);
-  d = vec3(d.x * cy - d.z * sy, d.y, d.x * sy + d.z * cy);
+  vec2 uv = v * 0.5 + 0.5;
+  vec3 d = normalize(R * vec3(mix(fr.x, fr.y, uv.x), mix(fr.z, fr.w, uv.y), -1.0));
   float lon = atan(d.x, -d.z), lat = asin(clamp(d.y, -1.0, 1.0));
   gl_FragColor = texture2D(t, vec2(lon / (2.0 * PI) + 0.5, 0.5 - lat / PI));
 }`;
@@ -66,8 +77,7 @@ gl.linkProgram(prog); gl.useProgram(prog);
 gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
 gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
 const loc = gl.getAttribLocation(prog, "p"); gl.enableVertexAttribArray(loc); gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
-const U = n => gl.getUniformLocation(prog, n);
-const uYaw = U("yaw"), uPitch = U("pitch"), uTf = U("tf"), uAsp = U("asp");
+const uR = gl.getUniformLocation(prog, "R"), uFr = gl.getUniformLocation(prog, "fr");
 const tex = gl.createTexture();
 gl.bindTexture(gl.TEXTURE_2D, tex);
 gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
@@ -76,17 +86,51 @@ gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.REPEAT);
 gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
 gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([17, 17, 17, 255]));
 
+// ---- Cuaterniones [x, y, z, w] ----
+const X = [1, 0, 0], Y = [0, 1, 0], Z = [0, 0, 1];
+const qAxis = (a, t) => { const s = Math.sin(t / 2); return [a[0] * s, a[1] * s, a[2] * s, Math.cos(t / 2)]; };
+const qmul = (a, b) => [
+  a[3] * b[0] + a[0] * b[3] + a[1] * b[2] - a[2] * b[1],
+  a[3] * b[1] - a[0] * b[2] + a[1] * b[3] + a[2] * b[0],
+  a[3] * b[2] + a[0] * b[1] - a[1] * b[0] + a[2] * b[3],
+  a[3] * b[3] - a[0] * b[0] - a[1] * b[1] - a[2] * b[2]];
+function qMat([x, y, z, w]) {
+  return new Float32Array([
+    1 - 2 * (y * y + z * z), 2 * (x * y + w * z), 2 * (x * z - w * y),
+    2 * (x * y - w * z), 1 - 2 * (x * x + z * z), 2 * (y * z + w * x),
+    2 * (x * z + w * y), 2 * (y * z - w * x), 1 - 2 * (x * x + y * y)]);
+}
+function forward(q) { const m = qMat(q); return [-m[6], -m[7], -m[8]]; }
+const heading = q => { const f = forward(q); return Math.atan2(f[0], -f[2]); };
+
 let yaw = 0, pitch = 0, fov = 90, cur = -1, token = 0, dirty = true;
+let gyroOn = false, gyroQ = null, gyroFirst = false, splitOn = false, xrSession = null, xrRef = null, xrYaw = null;
 const rad = Math.PI / 180;
+
+// Orientación actual de la cámara en modo normal / giroscopio.
+function camQ() {
+  if (gyroOn && gyroQ) return qmul(qAxis(Y, -yaw), gyroQ);
+  return qmul(qAxis(Y, -yaw), qAxis(X, -pitch));
+}
+function render(x, y, w, h, q, fr) {
+  gl.viewport(x, y, w, h);
+  gl.uniformMatrix3fv(uR, false, qMat(q)); gl.uniform4fv(uFr, fr);
+  gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+}
 function draw() {
   const dpr = Math.min(devicePixelRatio || 1, 2);
   const w = Math.round(innerWidth * dpr), h = Math.round(innerHeight * dpr);
-  if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; gl.viewport(0, 0, w, h); }
-  gl.uniform1f(uYaw, yaw); gl.uniform1f(uPitch, pitch);
-  gl.uniform1f(uTf, Math.tan(fov * rad / 2)); gl.uniform1f(uAsp, w / h);
-  gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+  if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
+  const q = camQ(), tf = Math.tan(fov * rad / 2);
+  if (splitOn) {
+    const hw = Math.floor(w / 2), a = tf * hw / h, fr = [-a, a, -tf, tf];
+    render(0, 0, hw, h, q, fr); render(hw, 0, w - hw, h, q, fr);
+  } else {
+    const a = tf * w / h;
+    render(0, 0, w, h, q, [-a, a, -tf, tf]);
+  }
 }
-(function loop() { if (dirty) { draw(); dirty = false; } requestAnimationFrame(loop); })();
+(function loop() { if (!xrSession && (dirty || gyroOn)) { draw(); dirty = false; } requestAnimationFrame(loop); })();
 addEventListener("resize", () => dirty = true);
 
 function upload(img) { gl.bindTexture(gl.TEXTURE_2D, tex); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, img); dirty = true; }
@@ -99,7 +143,8 @@ async function show(i) {
   try {
     const small = await loadImg(PANOS[i].base + "_4k.jpg");
     if (my !== token) return;
-    upload(small); yaw = 0; pitch = 0; fov = 90;
+    upload(small);
+    if (!gyroOn && !xrSession) { yaw = 0; pitch = 0; fov = 90; }
     if (big) {
       loadEl.textContent = "Cargando alta resolución (8K)…";
       const full = await loadImg(PANOS[i].base + "_8k.jpg");
@@ -118,6 +163,7 @@ PANOS.forEach((p, i) => {
   thumbs.appendChild(b);
 });
 
+// ---- Mouse, tacto y teclado ----
 const clampPitch = () => { pitch = Math.max(-89 * rad, Math.min(89 * rad, pitch)); };
 const zoom = f => { fov = Math.max(30, Math.min(110, fov * f)); dirty = true; };
 const pts = new Map(); let lastDist = 0;
@@ -126,12 +172,15 @@ canvas.addEventListener("pointermove", e => {
   if (!pts.has(e.pointerId)) return;
   const [px, py] = pts.get(e.pointerId); pts.set(e.pointerId, [e.clientX, e.clientY]);
   if (pts.size === 2) {
+    if (splitOn) return;
     const [a, b] = [...pts.values()], d = Math.hypot(a[0] - b[0], a[1] - b[1]);
     if (lastDist) zoom(lastDist / d);
     lastDist = d; return;
   }
   const k = Math.tan(fov * rad / 2) * 2 / innerHeight;
-  yaw -= (e.clientX - px) * k; pitch -= (e.clientY - py) * k; clampPitch(); dirty = true;
+  yaw -= (e.clientX - px) * k;
+  if (!gyroOn) { pitch -= (e.clientY - py) * k; clampPitch(); }
+  dirty = true;
 });
 const up = e => { pts.delete(e.pointerId); lastDist = 0; if (!pts.size) canvas.classList.remove("drag"); };
 canvas.addEventListener("pointerup", up); canvas.addEventListener("pointercancel", up);
@@ -140,12 +189,104 @@ addEventListener("keydown", e => {
   const s = 5 * rad;
   if (e.key === "ArrowLeft") yaw -= s; else if (e.key === "ArrowRight") yaw += s;
   else if (e.key === "ArrowUp") pitch -= s; else if (e.key === "ArrowDown") pitch += s;
-  else if (e.key === "+") zoom(0.9); else if (e.key === "-") zoom(1.1); else return;
+  else if (e.key === "+") zoom(0.9); else if (e.key === "-") zoom(1.1);
+  else if (e.key === "Escape" && splitOn) exitSplit(); else return;
   clampPitch(); dirty = true;
 });
 document.getElementById("fs").onclick = () => {
   if (document.fullscreenElement) document.exitFullscreen(); else document.documentElement.requestFullscreen?.();
 };
+
+// ---- Giroscopio: mirar alrededor moviendo el celular ----
+const gyroBtn = document.getElementById("gyro");
+const isPhone = matchMedia("(pointer: coarse)").matches && "DeviceOrientationEvent" in window;
+function onOri(e) {
+  if (e.alpha == null) return;
+  const orient = ((screen.orientation && screen.orientation.angle) ?? window.orientation ?? 0) * rad;
+  let q = qmul(qmul(qAxis(Y, e.alpha * rad), qAxis(X, e.beta * rad)), qAxis(Z, -e.gamma * rad));
+  q = qmul(qmul(q, qAxis(X, -Math.PI / 2)), qAxis(Z, -orient));
+  gyroQ = q;
+  if (gyroFirst) { yaw = yaw - heading(q); gyroFirst = false; } // conserva hacia dónde se estaba mirando
+  dirty = true;
+}
+async function gyroStart() {
+  if (gyroOn) return true;
+  try {
+    if (typeof DeviceOrientationEvent.requestPermission === "function" &&
+        await DeviceOrientationEvent.requestPermission() !== "granted") {
+      alert("Para mover la vista con el celular hay que permitir el acceso al movimiento.");
+      return false;
+    }
+  } catch (err) { return false; }
+  gyroQ = null; gyroFirst = true; gyroOn = true;
+  addEventListener("deviceorientation", onOri);
+  gyroBtn.classList.add("on");
+  setTimeout(() => {
+    if (gyroOn && !gyroQ) { gyroStop(); alert("Este dispositivo no envía datos del giroscopio."); }
+  }, 2000);
+  return true;
+}
+function gyroStop() {
+  if (!gyroOn) return;
+  const q = camQ(), f = forward(q);
+  removeEventListener("deviceorientation", onOri);
+  gyroOn = false; gyroBtn.classList.remove("on");
+  if (gyroQ) { yaw = heading(q); pitch = -Math.asin(Math.max(-1, Math.min(1, f[1]))); clampPitch(); }
+  gyroQ = null; dirty = true;
+}
+if (isPhone) { gyroBtn.hidden = false; gyroBtn.onclick = () => gyroOn ? gyroStop() : gyroStart(); }
+
+// ---- Gafas tipo Cardboard sin WebXR (iPhone): pantalla dividida + giroscopio ----
+async function enterSplit() {
+  if (!(await gyroStart())) return;
+  splitOn = true; fov = 90; document.body.classList.add("split"); dirty = true;
+  try { await document.documentElement.requestFullscreen?.(); await screen.orientation?.lock?.("landscape"); } catch (err) {}
+}
+function exitSplit() {
+  splitOn = false; document.body.classList.remove("split");
+  gyroStop();
+  if (document.fullscreenElement) document.exitFullscreen();
+  dirty = true;
+}
+document.getElementById("exit").onclick = exitSplit;
+
+// ---- WebXR: Meta Quest, Android con Cardboard, etc. ----
+const vrBtn = document.getElementById("vr");
+function onXRFrame(t, frame) {
+  const s = frame.session; s.requestAnimationFrame(onXRFrame);
+  const pose = frame.getViewerPose(xrRef); if (!pose) return;
+  const layer = s.renderState.baseLayer;
+  gl.bindFramebuffer(gl.FRAMEBUFFER, layer.framebuffer);
+  const o = pose.transform.orientation;
+  if (xrYaw === null) xrYaw = yaw - heading([o.x, o.y, o.z, o.w]); // empieza mirando a donde se miraba
+  const base = qAxis(Y, -xrYaw);
+  for (const view of pose.views) {
+    const vp = layer.getViewport(view), r = view.transform.orientation, P = view.projectionMatrix;
+    render(vp.x, vp.y, vp.width, vp.height, qmul(base, [r.x, r.y, r.z, r.w]),
+      [(P[8] - 1) / P[0], (P[8] + 1) / P[0], (P[9] - 1) / P[5], (P[9] + 1) / P[5]]);
+  }
+}
+async function enterXR() {
+  try {
+    if (gl.makeXRCompatible) await gl.makeXRCompatible();
+    const s = await navigator.xr.requestSession("immersive-vr");
+    s.updateRenderState({ baseLayer: new XRWebGLLayer(s, gl) });
+    xrRef = await s.requestReferenceSpace("local");
+    xrSession = s; xrYaw = null;
+    s.addEventListener("select", () => show((cur + 1) % PANOS.length)); // gatillo o toque: siguiente panorama
+    s.addEventListener("end", () => { xrSession = null; gl.bindFramebuffer(gl.FRAMEBUFFER, null); dirty = true; });
+    s.requestAnimationFrame(onXRFrame);
+  } catch (err) {
+    if (isPhone) enterSplit(); else alert("No se pudo abrir el modo VR en este navegador.");
+  }
+}
+(async () => {
+  let xr = false;
+  try { xr = !!(navigator.xr && await navigator.xr.isSessionSupported("immersive-vr")); } catch (err) {}
+  if (xr) { vrBtn.hidden = false; vrBtn.onclick = enterXR; }
+  else if (isPhone) { vrBtn.hidden = false; vrBtn.onclick = enterSplit; }
+})();
+
 show(0);
 </script>
 </body>
