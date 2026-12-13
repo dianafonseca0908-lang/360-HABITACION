@@ -15,8 +15,8 @@ self.addEventListener("fetch", e => {
       if (res.ok) c.put(req, res.clone());
       return res;
     }
-    try { // la página: primero internet, y si no hay, lo guardado
-      const res = await fetch(req);
+    try { // la página: primero internet (siempre la versión más nueva, sin copia vieja del navegador), y si no hay, lo guardado
+      const res = await fetch(req, { cache: "no-cache" });
       if (res.ok) c.put(req, res.clone());
       return res;
     } catch (err) {

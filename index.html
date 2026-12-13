@@ -98,7 +98,8 @@
 <div class="eye" id="eyeL"></div><div class="eye" id="eyeR"></div>
 <div id="rotate">Gire el celular en horizontal.<br><small>Si no gira, quite el bloqueo de rotación en el Centro de control.</small></div>
 <div id="vrsetup"><div class="box">
-  <h2>Gafas VR</h2>
+  <h2>Gafas VR <small style="font-size:12px;color:#aaa;letter-spacing:0;text-transform:none">· versión 14-dic</small></h2>
+  <div id="perf" class="ctrl">Fluidez: todavía no hay medición. Entre a VR, mueva la cabeza unos segundos, salga y vuelva a abrir esta pantalla.</div>
   <div class="warn" id="vr-home" hidden><b>Para que no se vean las pestañas de Safari:</b> toque el botón Compartir (cuadro con flecha) → <b>Agregar a pantalla de inicio</b>, y abra el recorrido desde ese ícono nuevo. Desde ahí se ve a pantalla completa.</div>
   <ol>
     <li>Ponga el celular <b>horizontal</b> en las gafas, con el centro de la pantalla justo en medio de los dos lentes.</li>
@@ -117,7 +118,6 @@
   <label>Tamaño de la imagen: <b id="size-v"></b><input type="range" id="size" min="70" max="140" step="5"></label>
   <label>Corrección de la curvatura de los lentes: <b id="lens-v"></b><input type="range" id="lens" min="0" max="150" step="10"></label>
   <div id="sensor" class="ctrl" hidden></div>
-  <div id="perf" class="ctrl" hidden></div>
   <div class="row"><button type="button" id="vr-cancel">Cancelar</button><button type="button" class="main" id="vr-go">Entrar a VR</button></div>
 </div></div>
 <footer id="thumbs"></footer>
@@ -247,7 +247,10 @@ addEventListener("devicemotion", e => {
   else if (++motionN > 30) hasGyro = false;
 });
 const eyeL = document.getElementById("eyeL"), eyeR = document.getElementById("eyeR");
-let setupOpen = false, gyroT = 0, lastPerf = null;
+let setupOpen = false, gyroT = 0;
+function savePerf() {
+  if (statN > 60) try { localStorage.setItem("hab05-perf", JSON.stringify({ fps: Math.round(1000 * statN / statT), lvl })); } catch (err) {}
+}
 // Calidad automática con las gafas: si el celular no alcanza a dibujar fluido, se quitan efectos de a uno.
 // 0 todo · 1 sin corrección de color · 2 sin filtro anisotrópico · 3 resolución 85 % · 4 sin realce de nitidez
 let lvl = 0;
@@ -320,7 +323,7 @@ let lastT = 0, perfN = 0, perfSum = 0, perfLong = 0, statN = 0, statT = 0;
       perfN = 0; perfSum = 0; perfLong = 0;
     }
   }
-  if (splitOn && dt) { statN++; statT += dt; }
+  if (splitOn && dt) { statN++; statT += dt; if (statN % 120 === 0) savePerf(); } // se guarda cada ~2 s: sirve aunque se salga con "atrás" o recargando
   if (splitOn || setupOpen) pollPads();
   if (splitOn) gaze(dt);
   if (!xrSession && (dirty || gyroOn)) { draw(); dirty = false; }
@@ -532,9 +535,11 @@ async function enterSplit() {
   eyeMsg(PANOS[cur].name + " · mire al piso o use el control para cambiar", 5000);
   try { await document.documentElement.requestFullscreen?.(); await screen.orientation?.lock?.("landscape"); } catch (err) {}
 }
+// En Android, el botón "atrás" quita la pantalla completa: se toma como salir del modo gafas.
+document.addEventListener("fullscreenchange", () => { if (splitOn && !document.fullscreenElement) exitSplit(); });
 function exitSplit() {
   splitOn = false; document.body.classList.remove("split"); mediaStop();
-  if (statN > 60) lastPerf = { fps: Math.round(1000 * statN / statT), lvl };
+  savePerf();
   gyroStop(); setAniso();
   if (big && !texBig) { const i = cur; loadImg(PANOS[i].base + "_8k.jpg").then(im => { if (!splitOn && cur === i) upload(im); }).catch(() => {}); }
   if (document.fullscreenElement) document.exitFullscreen();
@@ -633,9 +638,10 @@ function syncCfg() {
 function openSetup() {
   ipdIn.value = cfg.ipd; sizeIn.value = cfg.size; lensIn.value = cfg.lens; inchIn.value = cfg.inch; sharpIn.value = cfg.sharp ?? 70; caIn.value = cfg.ca ?? 50; vivIn.value = cfg.viv ?? 50; syncCfg();
   const perfEl = document.getElementById("perf");
+  let lastPerf = null;
+  try { lastPerf = JSON.parse(localStorage.getItem("hab05-perf")); } catch (err) {}
   if (lastPerf) {
-    const quit = ["ninguno", "corrección de color", "corrección de color y filtro anisotrópico", "color, anisotrópico y algo de resolución", "color, anisotrópico, resolución y realce"][lastPerf.lvl];
-    perfEl.hidden = false;
+    const quit = ["ninguno", "corrección de color", "corrección de color y filtro anisotrópico", "color, anisotrópico y algo de resolución", "color, anisotrópico, resolución y realce"][lastPerf.lvl] || "todos";
     perfEl.innerHTML = `Fluidez de la última vez: <b>${lastPerf.fps} cuadros por segundo</b> (lo ideal es 55–60). Efectos quitados para que vaya fluido: ${quit}.`;
   }
   const sen = document.getElementById("sensor");
