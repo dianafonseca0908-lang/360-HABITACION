@@ -117,6 +117,7 @@
   <label>Tamaño de la imagen: <b id="size-v"></b><input type="range" id="size" min="70" max="140" step="5"></label>
   <label>Corrección de la curvatura de los lentes: <b id="lens-v"></b><input type="range" id="lens" min="0" max="150" step="10"></label>
   <div id="sensor" class="ctrl" hidden></div>
+  <div id="perf" class="ctrl" hidden></div>
   <div class="row"><button type="button" id="vr-cancel">Cancelar</button><button type="button" class="main" id="vr-go">Entrar a VR</button></div>
 </div></div>
 <footer id="thumbs"></footer>
@@ -127,7 +128,7 @@ const PANOS = [
   { name: "Baño", base: "360/PANO_03_BANO" },
 ];
 const canvas = document.getElementById("c");
-const gl = canvas.getContext("webgl", { antialias: false, xrCompatible: true }) || canvas.getContext("experimental-webgl");
+const gl = canvas.getContext("webgl", { antialias: false, xrCompatible: true, powerPreference: "high-performance" }) || canvas.getContext("experimental-webgl");
 const loadEl = document.getElementById("load");
 if (!gl) { document.getElementById("err").style.display = "flex"; loadEl.style.display = "none"; throw new Error("sin WebGL"); }
 const big = gl.getParameter(gl.MAX_TEXTURE_SIZE) >= 8192;
@@ -209,12 +210,15 @@ const qmul = (a, b) => [
   a[3] * b[1] - a[0] * b[2] + a[1] * b[3] + a[2] * b[0],
   a[3] * b[2] + a[0] * b[1] - a[1] * b[0] + a[2] * b[3],
   a[3] * b[3] - a[0] * b[0] - a[1] * b[1] - a[2] * b[2]];
-function qMat([x, y, z, w]) {
-  return new Float32Array([
-    1 - 2 * (y * y + z * z), 2 * (x * y + w * z), 2 * (x * z - w * y),
-    2 * (x * y - w * z), 1 - 2 * (x * x + z * z), 2 * (y * z + w * x),
-    2 * (x * z + w * y), 2 * (y * z - w * x), 1 - 2 * (x * x + y * y)]);
+function qMat([x, y, z, w], m = new Float32Array(9)) {
+  m[0] = 1 - 2 * (y * y + z * z); m[1] = 2 * (x * y + w * z); m[2] = 2 * (x * z - w * y);
+  m[3] = 2 * (x * y - w * z); m[4] = 1 - 2 * (x * x + z * z); m[5] = 2 * (y * z + w * x);
+  m[6] = 2 * (x * z + w * y); m[7] = 2 * (y * z - w * x); m[8] = 1 - 2 * (x * x + y * y);
+  return m;
 }
+// Memoria reutilizada en cada cuadro (sin crear datos nuevos: evita las pausas de limpieza de memoria).
+const MAT = new Float32Array(9), FRL = new Float32Array(4), FRR = new Float32Array(4), KL = new Float32Array(2);
+let eyePosL = -1, eyePosR = -1;
 function qslerp(a, b, t) {
   let d = a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + a[3] * b[3];
   if (d < 0) { b = b.map(x => -x); d = -d; }
@@ -222,7 +226,8 @@ function qslerp(a, b, t) {
   const th = Math.acos(d), s = Math.sin(th), wa = Math.sin((1 - t) * th) / s, wb = Math.sin(t * th) / s;
   return a.map((x, i) => x * wa + b[i] * wb);
 }
-function forward(q) { const m = qMat(q); return [-m[6], -m[7], -m[8]]; }
+const FWD = new Float32Array(9);
+function forward(q) { const m = qMat(q, FWD); return [-m[6], -m[7], -m[8]]; }
 const heading = q => { const f = forward(q); return Math.atan2(f[0], -f[2]); };
 
 // Medidas físicas para alinear cada imagen con su lente (px CSS por mm: iPhone 163 ppp, Android ~160).
@@ -234,10 +239,15 @@ let cfg = { ipd: 63, size: 100, lens: 100, inch: 0, sharp: 70, ca: 50, viv: 50 }
 try { Object.assign(cfg, JSON.parse(localStorage.getItem("hab05-vr") || "{}")); } catch (err) {}
 if (typeof cfg.lens === "boolean") cfg.lens = cfg.lens ? 100 : 0;
 if (!cfg.inch) cfg.inch = isIOS ? Math.round(screenDiag() / 163 * 100) / 100 : 6.5; // iPhone 163 ppp; Android: se calibra
-let hasGyro = null;
-addEventListener("devicemotion", e => { if (hasGyro === null) hasGyro = !!(e.rotationRate && e.rotationRate.alpha != null); });
+// Giroscopio: sí apenas llegue una lectura de giro; no solo después de ~30 lecturas sin giro (la primera puede venir vacía).
+let hasGyro = null, motionN = 0;
+addEventListener("devicemotion", e => {
+  if (hasGyro) return;
+  if (e.rotationRate && e.rotationRate.alpha != null) hasGyro = true;
+  else if (++motionN > 30) hasGyro = false;
+});
 const eyeL = document.getElementById("eyeL"), eyeR = document.getElementById("eyeR");
-let setupOpen = false, gyroT = 0;
+let setupOpen = false, gyroT = 0, lastPerf = null;
 // Calidad automática con las gafas: si el celular no alcanza a dibujar fluido, se quitan efectos de a uno.
 // 0 todo · 1 sin corrección de color · 2 sin filtro anisotrópico · 3 resolución 85 % · 4 sin realce de nitidez
 let lvl = 0;
@@ -272,7 +282,7 @@ function camQ() {
 }
 function render(x, y, w, h, q, fr, k) {
   gl.viewport(x, y, w, h);
-  gl.uniformMatrix3fv(uR, false, qMat(q)); gl.uniform4fv(uFr, fr); gl.uniform2fv(uK, k || NOK);
+  gl.uniformMatrix3fv(uR, false, qMat(q, MAT)); gl.uniform4fv(uFr, fr); gl.uniform2fv(uK, k || NOK);
   gl.uniform1f(uS, splitOn && lvl < 4 ? cfg.sharp / 100 : 0);
   gl.uniform1f(uC, splitOn && lvl < 1 ? cfg.ca / 100 : 0);
   gl.uniform1f(uV, splitOn ? cfg.viv / 100 : 0);
@@ -287,22 +297,30 @@ function draw() {
     // El centro de cada imagen queda frente al centro de su lente (no en la mitad de cada media pantalla).
     const hw = Math.floor(w / 2), pm = pxmm() * dpr, D = 40 * cfg.size / 100;
     const cL = w / 2 - cfg.ipd / 2 * pm, cR = w / 2 + cfg.ipd / 2 * pm, ty = h / 2 / pm / D;
-    const k = [LENS[0] * cfg.lens / 100, LENS[1] * cfg.lens / 100];
-    render(0, 0, hw, h, q, [-cL / pm / D, (hw - cL) / pm / D, -ty, ty], k);
-    render(hw, 0, w - hw, h, q, [(hw - cR) / pm / D, (w - cR) / pm / D, -ty, ty], k);
-    eyeL.style.left = cL / dpr + "px"; eyeR.style.left = cR / dpr + "px";
+    KL[0] = LENS[0] * cfg.lens / 100; KL[1] = LENS[1] * cfg.lens / 100;
+    FRL[0] = -cL / pm / D; FRL[1] = (hw - cL) / pm / D; FRL[2] = -ty; FRL[3] = ty;
+    FRR[0] = (hw - cR) / pm / D; FRR[1] = (w - cR) / pm / D; FRR[2] = -ty; FRR[3] = ty;
+    render(0, 0, hw, h, q, FRL, KL);
+    render(hw, 0, w - hw, h, q, FRR, KL);
+    const pl = Math.round(cL / dpr), pr = Math.round(cR / dpr); // solo se mueven si cambió algo
+    if (pl !== eyePosL) { eyeL.style.left = pl + "px"; eyePosL = pl; }
+    if (pr !== eyePosR) { eyeR.style.left = pr + "px"; eyePosR = pr; }
   } else {
     const a = tf * w / h;
     render(0, 0, w, h, q, [-a, a, -tf, tf]);
   }
 }
-let lastT = 0, perfN = 0, perfSum = 0;
+let lastT = 0, perfN = 0, perfSum = 0, perfLong = 0, statN = 0, statT = 0;
 (function loop(t) {
   t = t || performance.now(); const dt = lastT ? Math.min(t - lastT, 100) : 0; lastT = t;
   if (splitOn && dt && lvl < 4) { // cada ~¾ s: si va por debajo de ~52 cuadros/s, baja un nivel de efectos
-    perfSum += Math.min(dt, 50);
-    if (++perfN === 45) { if (perfSum / perfN > 19) { lvl++; setAniso(); dirty = true; } perfN = 0; perfSum = 0; }
+    perfSum += Math.min(dt, 50); if (dt > 28) perfLong++;
+    if (++perfN === 45) { // lento en promedio, o con varios tirones sueltos: quitar un efecto
+      if (perfSum / perfN > 19 || perfLong >= 3) { lvl++; setAniso(); dirty = true; }
+      perfN = 0; perfSum = 0; perfLong = 0;
+    }
   }
+  if (splitOn && dt) { statN++; statT += dt; }
   if (splitOn || setupOpen) pollPads();
   if (splitOn) gaze(dt);
   if (!xrSession && (dirty || gyroOn)) { draw(); dirty = false; }
@@ -329,7 +347,13 @@ function setAniso() { // con gafas 4x (o nada si el celular va justo); en pantal
   gl.texParameterf(gl.TEXTURE_2D, extA.TEXTURE_MAX_ANISOTROPY_EXT,
     Math.min(splitOn ? (lvl >= 2 ? 1 : 4) : 8, gl.getParameter(extA.MAX_TEXTURE_MAX_ANISOTROPY_EXT)));
 }
-function loadImg(src) { return new Promise((ok, ko) => { const im = new Image(); im.onload = () => ok(im); im.onerror = ko; im.src = src; }); }
+function loadImg(src) { // descomprime la imagen aparte antes de usarla, para no congelar la vista al cambiar de escena
+  return new Promise((ok, ko) => {
+    const im = new Image(); im.onerror = ko;
+    im.onload = () => im.decode ? im.decode().then(() => ok(im), () => ok(im)) : ok(im);
+    im.src = src;
+  });
+}
 async function show(i) {
   if (i === cur) return;
   cur = i; const my = ++token;
@@ -503,13 +527,14 @@ async function enterSplit() {
   mediaStart();
   if (!(await gyroStart())) return;
   splitOn = true; gazeArmed = false; gazeT = 0; document.body.classList.add("split"); dirty = true;
-  perfN = 0; perfSum = 0; setAniso();
+  perfN = 0; perfSum = 0; statN = 0; statT = 0; setAniso();
   if (texBig) { const i = cur; loadImg(PANOS[i].base + "_4k.jpg").then(im => { if (splitOn && cur === i) upload(im); }).catch(() => {}); }
   eyeMsg(PANOS[cur].name + " · mire al piso o use el control para cambiar", 5000);
   try { await document.documentElement.requestFullscreen?.(); await screen.orientation?.lock?.("landscape"); } catch (err) {}
 }
 function exitSplit() {
   splitOn = false; document.body.classList.remove("split"); mediaStop();
+  if (statN > 60) lastPerf = { fps: Math.round(1000 * statN / statT), lvl };
   gyroStop(); setAniso();
   if (big && !texBig) { const i = cur; loadImg(PANOS[i].base + "_8k.jpg").then(im => { if (!splitOn && cur === i) upload(im); }).catch(() => {}); }
   if (document.fullscreenElement) document.exitFullscreen();
@@ -607,6 +632,12 @@ function syncCfg() {
 [ipdIn, sizeIn, lensIn, inchIn, sharpIn, caIn, vivIn].forEach(el => el.addEventListener("input", syncCfg));
 function openSetup() {
   ipdIn.value = cfg.ipd; sizeIn.value = cfg.size; lensIn.value = cfg.lens; inchIn.value = cfg.inch; sharpIn.value = cfg.sharp ?? 70; caIn.value = cfg.ca ?? 50; vivIn.value = cfg.viv ?? 50; syncCfg();
+  const perfEl = document.getElementById("perf");
+  if (lastPerf) {
+    const quit = ["ninguno", "corrección de color", "corrección de color y filtro anisotrópico", "color, anisotrópico y algo de resolución", "color, anisotrópico, resolución y realce"][lastPerf.lvl];
+    perfEl.hidden = false;
+    perfEl.innerHTML = `Fluidez de la última vez: <b>${lastPerf.fps} cuadros por segundo</b> (lo ideal es 55–60). Efectos quitados para que vaya fluido: ${quit}.`;
+  }
   const sen = document.getElementById("sensor");
   setTimeout(() => {
     if (hasGyro !== false) return;
