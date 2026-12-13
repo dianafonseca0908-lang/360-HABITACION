@@ -107,9 +107,12 @@
     <li>Para salir: saque el celular y toque «Salir de VR».</li>
   </ol>
   <div class="ctrl">Control: <b id="ctrl-st">presione un botón del control para probarlo…</b><br><small>Si no aparece nada, cambie el modo del control (mantenga @ y presione A, B, C o D) hasta que aquí salga el botón que oprimió.</small></div>
+  <label>Tamaño de la pantalla del celular: <b id="inch-v"></b><input type="range" id="inch" min="4.7" max="7.5" step="0.01"></label>
+  <div class="ctrl"><div id="bar" style="height:14px;background:#e8a46a;border-radius:2px;margin-bottom:6px"></div><small>Esta barra debe medir <b>exactamente 5 cm</b>. Mídala con una regla y mueva el control de arriba hasta que mida eso. Es lo más importante para que se vea nítido.</small></div>
   <label>Separación de lentes: <b id="ipd-v"></b><input type="range" id="ipd" min="52" max="76" step="1"></label>
   <label>Tamaño de la imagen: <b id="size-v"></b><input type="range" id="size" min="70" max="140" step="5"></label>
-  <label><input type="checkbox" id="lens"> Corregir la curvatura de los lentes</label>
+  <label>Corrección de la curvatura de los lentes: <b id="lens-v"></b><input type="range" id="lens" min="0" max="150" step="10"></label>
+  <div id="sensor" class="ctrl" hidden></div>
   <div class="row"><button type="button" id="vr-cancel">Cancelar</button><button type="button" class="main" id="vr-go">Entrar a VR</button></div>
 </div></div>
 <footer id="thumbs"></footer>
@@ -170,14 +173,27 @@ function qMat([x, y, z, w]) {
     2 * (x * y - w * z), 1 - 2 * (x * x + z * z), 2 * (y * z + w * x),
     2 * (x * z + w * y), 2 * (y * z - w * x), 1 - 2 * (x * x + y * y)]);
 }
+function qslerp(a, b, t) {
+  let d = a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + a[3] * b[3];
+  if (d < 0) { b = b.map(x => -x); d = -d; }
+  if (d > 0.9995) { const r = a.map((x, i) => x + (b[i] - x) * t), n = Math.hypot(...r); return r.map(x => x / n); }
+  const th = Math.acos(d), s = Math.sin(th), wa = Math.sin((1 - t) * th) / s, wb = Math.sin(t * th) / s;
+  return a.map((x, i) => x * wa + b[i] * wb);
+}
 function forward(q) { const m = qMat(q); return [-m[6], -m[7], -m[8]]; }
 const heading = q => { const f = forward(q); return Math.atan2(f[0], -f[2]); };
 
 // Medidas físicas para alinear cada imagen con su lente (px CSS por mm: iPhone 163 ppp, Android ~160).
 const isIOS = /iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
-const PXMM = (isIOS ? 163 : 160) / 25.4;
-let cfg = { ipd: 63, size: 100, lens: true };
+// px CSS por mm a partir de las pulgadas reales de la pantalla (calibrable con la barra de 5 cm).
+const screenDiag = () => Math.hypot(screen.width, screen.height);
+const pxmm = () => screenDiag() / (cfg.inch * 25.4);
+let cfg = { ipd: 63, size: 100, lens: 100, inch: 0 };
 try { Object.assign(cfg, JSON.parse(localStorage.getItem("hab05-vr") || "{}")); } catch (err) {}
+if (typeof cfg.lens === "boolean") cfg.lens = cfg.lens ? 100 : 0;
+if (!cfg.inch) cfg.inch = isIOS ? Math.round(screenDiag() / 163 * 100) / 100 : 6.5; // iPhone 163 ppp; Android: se calibra
+let hasGyro = null;
+addEventListener("devicemotion", e => { if (hasGyro === null) hasGyro = !!(e.rotationRate && e.rotationRate.alpha != null); });
 const eyeL = document.getElementById("eyeL"), eyeR = document.getElementById("eyeR");
 let setupOpen = false;
 let yaw = 0, pitch = 0, fov = 90, cur = -1, token = 0, dirty = true;
@@ -201,8 +217,9 @@ function draw() {
   const q = camQ(), tf = Math.tan(fov * rad / 2);
   if (splitOn) {
     // El centro de cada imagen queda frente al centro de su lente (no en la mitad de cada media pantalla).
-    const hw = Math.floor(w / 2), pm = PXMM * dpr, D = 40 * cfg.size / 100;
-    const cL = w / 2 - cfg.ipd / 2 * pm, cR = w / 2 + cfg.ipd / 2 * pm, ty = h / 2 / pm / D, k = cfg.lens ? LENS : NOK;
+    const hw = Math.floor(w / 2), pm = pxmm() * dpr, D = 40 * cfg.size / 100;
+    const cL = w / 2 - cfg.ipd / 2 * pm, cR = w / 2 + cfg.ipd / 2 * pm, ty = h / 2 / pm / D;
+    const k = [LENS[0] * cfg.lens / 100, LENS[1] * cfg.lens / 100];
     render(0, 0, hw, h, q, [-cL / pm / D, (hw - cL) / pm / D, -ty, ty], k);
     render(hw, 0, w - hw, h, q, [(hw - cR) / pm / D, (w - cR) / pm / D, -ty, ty], k);
     eyeL.style.left = cL / dpr + "px"; eyeR.style.left = cR / dpr + "px";
@@ -307,6 +324,12 @@ function onOri(e) {
   const orient = ((screen.orientation && screen.orientation.angle) ?? window.orientation ?? 0) * rad;
   let q = qmul(qmul(qAxis(Y, e.alpha * rad), qAxis(X, e.beta * rad)), qAxis(Z, -e.gamma * rad));
   q = qmul(qmul(q, qAxis(X, -Math.PI / 2)), qAxis(Z, -orient));
+  // Suaviza el temblor del sensor (fuerte si el celular no tiene giroscopio); los giros grandes pasan casi sin demora.
+  if (gyroQ && !gyroFirst) {
+    const ang = 2 * Math.acos(Math.min(1, Math.abs(gyroQ[0] * q[0] + gyroQ[1] * q[1] + gyroQ[2] * q[2] + gyroQ[3] * q[3])));
+    const lo = hasGyro === false ? 0.08 : 0.3;
+    q = qslerp(gyroQ, q, Math.min(1, Math.max(lo, ang / (12 * rad))));
+  }
   gyroQ = q;
   if (gyroFirst) { yaw = yaw - heading(q); gyroFirst = false; } // conserva hacia dónde se estaba mirando
   dirty = true;
@@ -472,17 +495,26 @@ function mediaStop() { if (silent && !setupOpen) silent.pause(); }
 
 // ---- Pantalla de preparación de las gafas ----
 const setupEl = document.getElementById("vrsetup"), ctrlSt = document.getElementById("ctrl-st");
-const ipdIn = document.getElementById("ipd"), sizeIn = document.getElementById("size"), lensIn = document.getElementById("lens");
+const ipdIn = document.getElementById("ipd"), sizeIn = document.getElementById("size"), lensIn = document.getElementById("lens"), inchIn = document.getElementById("inch");
 function ctrlSeen(what) { if (setupOpen) ctrlSt.textContent = "¡funciona! (" + what + ")"; }
 function syncCfg() {
-  cfg = { ipd: +ipdIn.value, size: +sizeIn.value, lens: lensIn.checked };
+  cfg = { ipd: +ipdIn.value, size: +sizeIn.value, lens: +lensIn.value, inch: +inchIn.value };
   document.getElementById("ipd-v").textContent = cfg.ipd + " mm";
   document.getElementById("size-v").textContent = cfg.size + " %";
+  document.getElementById("lens-v").textContent = cfg.lens + " %";
+  document.getElementById("inch-v").textContent = cfg.inch.toFixed(2).replace(".", ",") + " pulgadas";
+  document.getElementById("bar").style.width = 50 * pxmm() + "px";
   localStorage.setItem("hab05-vr", JSON.stringify(cfg));
 }
-[ipdIn, sizeIn, lensIn].forEach(el => el.addEventListener("input", syncCfg));
+[ipdIn, sizeIn, lensIn, inchIn].forEach(el => el.addEventListener("input", syncCfg));
 function openSetup() {
-  ipdIn.value = cfg.ipd; sizeIn.value = cfg.size; lensIn.checked = cfg.lens; syncCfg();
+  ipdIn.value = cfg.ipd; sizeIn.value = cfg.size; lensIn.value = cfg.lens; inchIn.value = cfg.inch; syncCfg();
+  const sen = document.getElementById("sensor");
+  setTimeout(() => {
+    if (hasGyro !== false) return;
+    sen.hidden = false;
+    sen.innerHTML = "<b>Este celular no tiene giroscopio.</b> La vista se mueve con la brújula y el acelerómetro, que son menos precisos: la imagen puede temblar o ir con algo de retraso. Ya va suavizada para que tiemble menos.";
+  }, 800);
   const standalone = navigator.standalone === true || matchMedia("(display-mode: standalone), (display-mode: fullscreen)").matches;
   document.getElementById("vr-home").hidden = !(isIOS && !standalone);
   setupOpen = true; setupEl.classList.add("open"); mediaStart(); keepAwake();
