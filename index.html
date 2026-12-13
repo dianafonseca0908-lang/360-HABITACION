@@ -109,6 +109,7 @@
   <div class="ctrl">Control: <b id="ctrl-st">presione un botón del control para probarlo…</b><br><small>Si no aparece nada, cambie el modo del control (mantenga @ y presione A, B, C o D) hasta que aquí salga el botón que oprimió.</small></div>
   <label>Tamaño de la pantalla del celular: <b id="inch-v"></b><input type="range" id="inch" min="4.7" max="7.5" step="0.01"></label>
   <div class="ctrl"><div id="bar" style="height:14px;background:#e8a46a;border-radius:2px;margin-bottom:6px"></div><small>Esta barra debe medir <b>exactamente 5 cm</b>. Mídala con una regla y mueva el control de arriba hasta que mida eso. Es lo más importante para que se vea nítido.</small></div>
+  <label>Nitidez: <b id="sharp-v"></b><input type="range" id="sharp" min="0" max="150" step="10"></label>
   <label>Separación de lentes: <b id="ipd-v"></b><input type="range" id="ipd" min="52" max="76" step="1"></label>
   <label>Tamaño de la imagen: <b id="size-v"></b><input type="range" id="size" min="70" max="140" step="5"></label>
   <label>Corrección de la curvatura de los lentes: <b id="lens-v"></b><input type="range" id="lens" min="0" max="150" step="10"></label>
@@ -131,7 +132,7 @@ const big = gl.getParameter(gl.MAX_TEXTURE_SIZE) >= 8192;
 // El shader recibe la rotación de la cámara (R) y los bordes del encuadre en tangentes (fr = izq, der, abajo, arriba).
 const vs = "attribute vec2 p; varying vec2 v; void main(){ v = p; gl_Position = vec4(p, 0.0, 1.0); }";
 const fs = `precision highp float;
-varying vec2 v; uniform sampler2D t; uniform mat3 R; uniform vec4 fr; uniform vec2 K;
+varying vec2 v; uniform sampler2D t; uniform mat3 R; uniform vec4 fr; uniform vec2 K; uniform float S;
 const float PI = 3.14159265358979;
 void main(){
   vec2 uv = v * 0.5 + 0.5;
@@ -140,16 +141,34 @@ void main(){
   s *= 1.0 + K.x * r2 + K.y * r2 * r2; // compensa la curvatura de los lentes de las gafas
   vec3 d = normalize(R * vec3(s, -1.0));
   float lon = atan(d.x, -d.z), lat = asin(clamp(d.y, -1.0, 1.0));
-  gl_FragColor = texture2D(t, vec2(lon / (2.0 * PI) + 0.5, 0.5 - lat / PI));
+  vec2 tc = vec2(lon / (2.0 * PI) + 0.5, 0.5 - lat / PI);
+#ifdef GL_OES_standard_derivatives
+  // Evita la línea en la unión del panorama al usar mipmaps (truco de Tarini).
+  float u2 = fract(tc.x + 0.5) - 0.5;
+  if (fwidth(u2) < fwidth(tc.x) - 1e-6) tc.x = u2;
+  vec4 c = texture2D(t, tc, -0.4);
+  if (S > 0.0) { // realce de nitidez: resalta los bordes al tamaño de un píxel de la pantalla
+    vec2 dx = dFdx(tc), dy = dFdy(tc);
+    vec4 n = (texture2D(t, tc + dx, -0.4) + texture2D(t, tc - dx, -0.4) + texture2D(t, tc + dy, -0.4) + texture2D(t, tc - dy, -0.4)) * 0.25;
+    c = clamp(c + (c - n) * S, 0.0, 1.0);
+  }
+  gl_FragColor = c;
+#else
+  gl_FragColor = texture2D(t, tc);
+#endif
 }`;
 function sh(type, src) { const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s); return s; }
 const prog = gl.createProgram();
-gl.attachShader(prog, sh(gl.VERTEX_SHADER, vs)); gl.attachShader(prog, sh(gl.FRAGMENT_SHADER, fs));
+// Filtrado de calidad: mipmaps (reducción sin "hormigueo") + anisotrópico, si el celular lo permite.
+const extD = gl.getExtension("OES_standard_derivatives");
+const extA = gl.getExtension("EXT_texture_filter_anisotropic") || gl.getExtension("WEBKIT_EXT_texture_filter_anisotropic");
+gl.attachShader(prog, sh(gl.VERTEX_SHADER, vs));
+gl.attachShader(prog, sh(gl.FRAGMENT_SHADER, (extD ? "#extension GL_OES_standard_derivatives : enable\n" : "") + fs));
 gl.linkProgram(prog); gl.useProgram(prog);
 gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
 gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
 const loc = gl.getAttribLocation(prog, "p"); gl.enableVertexAttribArray(loc); gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
-const uR = gl.getUniformLocation(prog, "R"), uFr = gl.getUniformLocation(prog, "fr"), uK = gl.getUniformLocation(prog, "K");
+const uR = gl.getUniformLocation(prog, "R"), uFr = gl.getUniformLocation(prog, "fr"), uK = gl.getUniformLocation(prog, "K"), uS = gl.getUniformLocation(prog, "S");
 const NOK = new Float32Array([0, 0]), LENS = new Float32Array([0.22, 0.12]);
 const tex = gl.createTexture();
 gl.bindTexture(gl.TEXTURE_2D, tex);
@@ -188,7 +207,7 @@ const isIOS = /iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform 
 // px CSS por mm a partir de las pulgadas reales de la pantalla (calibrable con la barra de 5 cm).
 const screenDiag = () => Math.hypot(screen.width, screen.height);
 const pxmm = () => screenDiag() / (cfg.inch * 25.4);
-let cfg = { ipd: 63, size: 100, lens: 100, inch: 0 };
+let cfg = { ipd: 63, size: 100, lens: 100, inch: 0, sharp: 60 };
 try { Object.assign(cfg, JSON.parse(localStorage.getItem("hab05-vr") || "{}")); } catch (err) {}
 if (typeof cfg.lens === "boolean") cfg.lens = cfg.lens ? 100 : 0;
 if (!cfg.inch) cfg.inch = isIOS ? Math.round(screenDiag() / 163 * 100) / 100 : 6.5; // iPhone 163 ppp; Android: se calibra
@@ -208,6 +227,7 @@ function camQ() {
 function render(x, y, w, h, q, fr, k) {
   gl.viewport(x, y, w, h);
   gl.uniformMatrix3fv(uR, false, qMat(q)); gl.uniform4fv(uFr, fr); gl.uniform2fv(uK, k || NOK);
+  gl.uniform1f(uS, splitOn ? cfg.sharp / 100 : 0);
   gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
 }
 function draw() {
@@ -238,7 +258,16 @@ let lastT = 0;
 })();
 addEventListener("resize", () => dirty = true);
 
-function upload(img) { gl.bindTexture(gl.TEXTURE_2D, tex); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, img); dirty = true; }
+function upload(img) {
+  gl.bindTexture(gl.TEXTURE_2D, tex); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, img);
+  const pot = n => (n & (n - 1)) === 0;
+  if (extD && pot(img.width) && pot(img.height)) {
+    gl.generateMipmap(gl.TEXTURE_2D);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+    if (extA) gl.texParameterf(gl.TEXTURE_2D, extA.TEXTURE_MAX_ANISOTROPY_EXT, Math.min(8, gl.getParameter(extA.MAX_TEXTURE_MAX_ANISOTROPY_EXT)));
+  } else gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+  dirty = true;
+}
 function loadImg(src) { return new Promise((ok, ko) => { const im = new Image(); im.onload = () => ok(im); im.onerror = ko; im.src = src; }); }
 async function show(i) {
   if (i === cur) return;
@@ -495,10 +524,11 @@ function mediaStop() { if (silent && !setupOpen) silent.pause(); }
 
 // ---- Pantalla de preparación de las gafas ----
 const setupEl = document.getElementById("vrsetup"), ctrlSt = document.getElementById("ctrl-st");
-const ipdIn = document.getElementById("ipd"), sizeIn = document.getElementById("size"), lensIn = document.getElementById("lens"), inchIn = document.getElementById("inch");
+const ipdIn = document.getElementById("ipd"), sizeIn = document.getElementById("size"), lensIn = document.getElementById("lens"), inchIn = document.getElementById("inch"), sharpIn = document.getElementById("sharp");
 function ctrlSeen(what) { if (setupOpen) ctrlSt.textContent = "¡funciona! (" + what + ")"; }
 function syncCfg() {
-  cfg = { ipd: +ipdIn.value, size: +sizeIn.value, lens: +lensIn.value, inch: +inchIn.value };
+  cfg = { ipd: +ipdIn.value, size: +sizeIn.value, lens: +lensIn.value, inch: +inchIn.value, sharp: +sharpIn.value };
+  document.getElementById("sharp-v").textContent = cfg.sharp + " %";
   document.getElementById("ipd-v").textContent = cfg.ipd + " mm";
   document.getElementById("size-v").textContent = cfg.size + " %";
   document.getElementById("lens-v").textContent = cfg.lens + " %";
@@ -506,9 +536,9 @@ function syncCfg() {
   document.getElementById("bar").style.width = 50 * pxmm() + "px";
   localStorage.setItem("hab05-vr", JSON.stringify(cfg));
 }
-[ipdIn, sizeIn, lensIn, inchIn].forEach(el => el.addEventListener("input", syncCfg));
+[ipdIn, sizeIn, lensIn, inchIn, sharpIn].forEach(el => el.addEventListener("input", syncCfg));
 function openSetup() {
-  ipdIn.value = cfg.ipd; sizeIn.value = cfg.size; lensIn.value = cfg.lens; inchIn.value = cfg.inch; syncCfg();
+  ipdIn.value = cfg.ipd; sizeIn.value = cfg.size; lensIn.value = cfg.lens; inchIn.value = cfg.inch; sharpIn.value = cfg.sharp ?? 60; syncCfg();
   const sen = document.getElementById("sensor");
   setTimeout(() => {
     if (hasGyro !== false) return;
