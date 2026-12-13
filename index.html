@@ -108,7 +108,7 @@
 <svg class="cross" id="crossR" viewBox="0 0 130 130"><g fill="none" stroke="#fff" stroke-width="2.5"><circle cx="65" cy="65" r="34"/><path d="M65 4v40M65 86v40M4 65h40M86 65h40"/></g><circle cx="65" cy="65" r="5" fill="#e8a46a"/></svg>
 <div id="rotate">Gire el celular en horizontal.<br><small>Si no gira, quite el bloqueo de rotación en el Centro de control.</small></div>
 <div id="vrsetup"><div class="box">
-  <h2>Gafas VR <small style="font-size:12px;color:#aaa;letter-spacing:0;text-transform:none">· versión 14-dic C</small></h2>
+  <h2>Gafas VR <small style="font-size:12px;color:#aaa;letter-spacing:0;text-transform:none">· versión 14-dic D</small></h2>
   <div id="perf" class="ctrl">Fluidez: todavía no hay medición. Entre a VR, mueva la cabeza unos segundos, salga y vuelva a abrir esta pantalla.</div>
   <div class="warn" id="vr-home" hidden><b>Para que no se vean las pestañas de Safari:</b> toque el botón Compartir (cuadro con flecha) → <b>Agregar a pantalla de inicio</b>, y abra el recorrido desde ese ícono nuevo. Desde ahí se ve a pantalla completa.</div>
   <ol>
@@ -124,18 +124,11 @@
   <label>Nitidez: <b id="sharp-v"></b><input type="range" id="sharp" min="0" max="150" step="10"></label>
   <label>Viveza (contraste y color): <b id="viv-v"></b><input type="range" id="viv" min="0" max="150" step="10"></label>
   <label>Corrección de bordes de color (halos rojos/azules): <b id="ca-v"></b><input type="range" id="ca" min="0" max="250" step="25"></label>
-  <label>Separación de lentes: <b id="ipd-v"></b><input type="range" id="ipd" min="50" max="80" step="0.1"></label>
+  <label>Separación de las imágenes: <b id="ipd-v"></b><input type="range" id="ipd" min="50" max="80" step="0.5">
+    <small>Si se siente bizca o las imágenes se ven muy juntas, <b>súbala</b>. Si se ve doble hacia afuera, <b>bájela</b>. Cambie de a 1 mm.</small></label>
   <label>Tamaño de la imagen: <b id="size-v"></b><input type="range" id="size" min="70" max="140" step="5"></label>
   <label>Corrección de la curvatura de los lentes: <b id="lens-v"></b><input type="range" id="lens" min="0" max="150" step="10"></label>
   <div id="sensor" class="ctrl" hidden></div>
-  <div class="ctrl"><b>¿Se ve bien con un ojo pero con los dos marea?</b> Las dos imágenes no están alineadas con sus ojos. Toque <b>«Calibrar con las gafas»</b> y, con las gafas puestas:
-    <ol style="margin:8px 0 4px">
-      <li>Mire el punto naranja del centro y <b>cierre un ojo y luego el otro</b>, varias veces.</li>
-      <li>Si el punto <b>salta de lado</b>: incline la cabeza hacia un hombro y quédese así. <b>Hombro izquierdo</b> junta las imágenes, <b>hombro derecho</b> las separa. Regla: si con el ojo derecho el punto se ve más a la derecha que con el izquierdo, incline al hombro izquierdo; si se ve más a la izquierda, al derecho.</li>
-      <li>Si el punto <b>salta arriba o abajo</b>: si con el ojo derecho se ve más alto, mire un poco hacia arriba; si se ve más bajo, un poco hacia abajo.</li>
-      <li>Cuando el punto ya no salte, ponga la cabeza derecha. Para terminar, <b>mire al piso 2 segundos</b> (o presione el control): queda guardado y empieza el recorrido.</li>
-    </ol></div>
-  <div class="row"><button type="button" class="main" id="vr-calib">Calibrar con las gafas</button></div>
   <div class="row"><button type="button" id="vr-cancel">Cancelar</button><button type="button" class="main" id="vr-go">Entrar a VR</button></div>
 </div></div>
 <footer id="thumbs"></footer>
@@ -258,6 +251,12 @@ const pxmm = () => screenDiag() / (cfg.inch * 25.4);
 let cfg = { ipd: 63, size: 100, lens: 100, inch: 0, sharp: 70, ca: 50, viv: 50 };
 try { Object.assign(cfg, JSON.parse(localStorage.getItem("hab05-vr") || "{}")); } catch (err) {}
 if (typeof cfg.lens === "boolean") cfg.lens = cfg.lens ? 100 : 0;
+// La calibración con la cabeza (versión C) dejó separación y desnivel equivocados: se vuelven a los valores normales una vez.
+if (localStorage.getItem("hab05-vr-reset") !== "D") {
+  cfg.ipd = 63; cfg.vd = 0;
+  try { localStorage.setItem("hab05-vr", JSON.stringify(cfg)); localStorage.setItem("hab05-vr-reset", "D"); } catch (err) {}
+}
+cfg.vd = 0;
 if (!cfg.inch) cfg.inch = isIOS ? Math.round(screenDiag() / 163 * 100) / 100 : 6.5; // iPhone 163 ppp; Android: se calibra
 // Giroscopio: sí apenas llegue una lectura de giro; no solo después de ~30 lecturas sin giro (la primera puede venir vacía).
 let hasGyro = null, motionN = 0;
@@ -313,7 +312,7 @@ function predicted() {
   return qmul(qAxis([r[0] / n, r[1] / n, r[2] / n], Math.min(n, 6 * rad)), gyroQ);
 }
 function camQ() {
-  if (gyroOn && gyroQ) return qmul(qAxis(Y, -yaw), predicted());
+  if (gyroOn && gyroQ) return qmul(qAxis(Y, -yaw), gyroQ); // sin predicción: con ella se trababa
   return qmul(qAxis(Y, -yaw), qAxis(X, -pitch));
 }
 function render(x, y, w, h, q, fr, k) {
@@ -353,7 +352,7 @@ function draw() {
 let lastT = 0, perfN = 0, perfSum = 0, perfLong = 0, statN = 0, statT = 0;
 (function loop(t) {
   t = t || performance.now(); const dt = lastT ? Math.min(t - lastT, 100) : 0; lastT = t;
-  if (splitOn && dt && lvl < 4) { // cada ~¾ s: si va por debajo de ~52 cuadros/s, baja un nivel de efectos
+  if (false && splitOn && dt && lvl < 4) { // calidad automática desactivada: quitaba nitidez de más. Cada ~¾ s: si va por debajo de ~52 cuadros/s, baja un nivel de efectos
     perfSum += Math.min(dt, 50); if (dt > 28) perfLong++;
     if (++perfN === 45) { // lento en promedio, o con varios tirones sueltos: quitar un efecto
       if (perfSum / perfN > 19 || perfLong >= 3) { lvl++; setAniso(); dirty = true; }
@@ -385,7 +384,7 @@ function setAniso() { // con gafas 4x (o nada si el celular va justo); en pantal
   if (!extA) return;
   gl.bindTexture(gl.TEXTURE_2D, tex);
   gl.texParameterf(gl.TEXTURE_2D, extA.TEXTURE_MAX_ANISOTROPY_EXT,
-    Math.min(splitOn ? (lvl >= 2 ? 1 : 4) : 8, gl.getParameter(extA.MAX_TEXTURE_MAX_ANISOTROPY_EXT)));
+    Math.min(8, gl.getParameter(extA.MAX_TEXTURE_MAX_ANISOTROPY_EXT)));
 }
 function loadImg(src) { // descomprime la imagen aparte antes de usarla, para no congelar la vista al cambiar de escena
   return new Promise((ok, ko) => {
@@ -404,7 +403,7 @@ async function show(i) {
     if (my !== token) return;
     upload(small);
     if (!gyroOn && !xrSession) { yaw = 0; pitch = 0; fov = 90; }
-    if (big && !splitOn) { // con gafas basta la 4K: en la pantalla de un celular se ve igual y no traba al cambiar de escena
+    if (big) { // 8K también con las gafas (calidad completa)
       loadEl.textContent = "Cargando alta resolución (8K)…";
       const full = await loadImg(PANOS[i].base + "_8k.jpg");
       if (my !== token) return;
@@ -480,7 +479,7 @@ function onOri(e) {
   gyroQ0 = q; // orientación del cuerpo del celular (para pasar la velocidad del giroscopio al mundo)
   q = qmul(qmul(q, qAxis(X, -Math.PI / 2)), qAxis(Z, -orient));
   // Sin giroscopio: suaviza el temblor de la brújula. Con giroscopio el dato ya es limpio: sin suavizado (cero demora).
-  if (gyroQ && !gyroFirst && !hasGyro) {
+  if (gyroQ && !gyroFirst) { // suavizado como en la versión que se veía mejor
     const ang = 2 * Math.acos(Math.min(1, Math.abs(gyroQ[0] * q[0] + gyroQ[1] * q[1] + gyroQ[2] * q[2] + gyroQ[3] * q[3])));
     const lo = hasGyro === false ? 0.08 : 0.55;
     q = qslerp(gyroQ, q, Math.min(1, Math.max(lo, ang / (12 * rad))));
@@ -578,7 +577,6 @@ async function enterSplit(withCalib) {
   splitOn = true; gazeArmed = false; gazeT = 0; document.body.classList.add("split"); dirty = true;
   if (withCalib) startCalib();
   perfN = 0; perfSum = 0; statN = 0; statT = 0; setAniso();
-  if (texBig) { const i = cur; loadImg(PANOS[i].base + "_4k.jpg").then(im => { if (splitOn && cur === i) upload(im); }).catch(() => {}); }
   if (!calibOn) eyeMsg(PANOS[cur].name + " · mire al piso o use el control para cambiar", 5000);
   try { await document.documentElement.requestFullscreen?.(); await screen.orientation?.lock?.("landscape"); } catch (err) {}
 }
@@ -752,7 +750,6 @@ function openSetup() {
 function closeSetup() { setupOpen = false; setupEl.classList.remove("open"); }
 document.getElementById("vr-cancel").onclick = () => { closeSetup(); mediaStop(); };
 document.getElementById("vr-go").onclick = () => { closeSetup(); enterSplit(); };
-document.getElementById("vr-calib").onclick = () => { closeSetup(); enterSplit(true); };
 
 // ---- WebXR: Meta Quest, Android con Cardboard, etc. ----
 const vrBtn = document.getElementById("vr");
