@@ -108,7 +108,7 @@
 <svg class="cross" id="crossR" viewBox="0 0 130 130"><g fill="none" stroke="#fff" stroke-width="2.5"><circle cx="65" cy="65" r="34"/><path d="M65 4v40M65 86v40M4 65h40M86 65h40"/></g><circle cx="65" cy="65" r="5" fill="#e8a46a"/></svg>
 <div id="rotate">Gire el celular en horizontal.<br><small>Si no gira, quite el bloqueo de rotación en el Centro de control.</small></div>
 <div id="vrsetup"><div class="box">
-  <h2>Gafas VR <small style="font-size:12px;color:#aaa;letter-spacing:0;text-transform:none">· versión 14-dic D</small></h2>
+  <h2>Gafas VR <small style="font-size:12px;color:#aaa;letter-spacing:0;text-transform:none">· versión 14-dic E</small></h2>
   <div id="perf" class="ctrl">Fluidez: todavía no hay medición. Entre a VR, mueva la cabeza unos segundos, salga y vuelva a abrir esta pantalla.</div>
   <div class="warn" id="vr-home" hidden><b>Para que no se vean las pestañas de Safari:</b> toque el botón Compartir (cuadro con flecha) → <b>Agregar a pantalla de inicio</b>, y abra el recorrido desde ese ícono nuevo. Desde ahí se ve a pantalla completa.</div>
   <ol>
@@ -262,6 +262,9 @@ if (!cfg.inch) cfg.inch = isIOS ? Math.round(screenDiag() / 163 * 100) / 100 : 6
 let hasGyro = null, motionN = 0;
 // Velocidad de giro medida directamente por el giroscopio (más limpia que restar orientaciones), pasada al mundo.
 let gyroQ0 = null, gyroW = null, gyroWT = 0, agree = 0;
+// Anti-deriva: mientras el giroscopio dice que la cabeza está quieta, la vista se congela;
+// lo que el sensor de orientación "se corra" en ese tiempo se descuenta (driftYaw).
+let headStill = false, stillSince = 0, driftYaw = 0, prevCorr = null;
 function rotVec(q, v) { // v' = q v q⁻¹
   const tx = 2 * (q[1] * v[2] - q[2] * v[1]), ty = 2 * (q[2] * v[0] - q[0] * v[2]), tz = 2 * (q[0] * v[1] - q[1] * v[0]);
   return [v[0] + q[3] * tx + q[1] * tz - q[2] * ty, v[1] + q[3] * ty + q[2] * tx - q[0] * tz, v[2] + q[3] * tz + q[0] * ty - q[1] * tx];
@@ -271,6 +274,12 @@ addEventListener("devicemotion", e => {
   if (!hasGyro) {
     if (r && r.alpha != null) hasGyro = true;
     else if (++motionN > 30) hasGyro = false;
+  }
+  if (r && r.alpha != null) { // ¿cabeza quieta? (con margen para no cambiar de estado a cada rato)
+    const now = performance.now(), mag = Math.hypot(r.alpha, r.beta, r.gamma); // grados/s
+    if (mag > 5) { headStill = false; stillSince = 0; }
+    else if (mag < 2.5) { if (!stillSince) stillSince = now; else if (now - stillSince > 200) headStill = true; }
+    else stillSince = 0;
   }
   if (!r || r.alpha == null || !gyroQ0) return;
   // Ejes del giroscopio (W3C: alpha z, beta x, gamma y; grados/s) → ejes de este visor (x, z, −y), en rad/ms.
@@ -478,6 +487,12 @@ function onOri(e) {
   let q = qmul(qmul(qAxis(Y, e.alpha * rad), qAxis(X, e.beta * rad)), qAxis(Z, -e.gamma * rad));
   gyroQ0 = q; // orientación del cuerpo del celular (para pasar la velocidad del giroscopio al mundo)
   q = qmul(qmul(q, qAxis(X, -Math.PI / 2)), qAxis(Z, -orient));
+  if (hasGyro && !gyroFirst && prevCorr) {
+    // Quieta: el giro horizontal se mantiene fijo aunque el sensor derive (la inclinación ya la corrige la gravedad).
+    if (headStill && Math.abs(forward(q)[1]) < 0.95) driftYaw = heading(q) - heading(prevCorr) + 0;
+    if (driftYaw) q = qmul(qAxis(Y, driftYaw), q);
+  }
+  prevCorr = q;
   // Sin giroscopio: suaviza el temblor de la brújula. Con giroscopio el dato ya es limpio: sin suavizado (cero demora).
   if (gyroQ && !gyroFirst) { // suavizado como en la versión que se veía mejor
     const ang = 2 * Math.acos(Math.min(1, Math.abs(gyroQ[0] * q[0] + gyroQ[1] * q[1] + gyroQ[2] * q[2] + gyroQ[3] * q[3])));
@@ -507,7 +522,7 @@ async function gyroStart() {
       return false;
     }
   } catch (err) { return false; }
-  gyroQ = null; gyroFirst = true; gyroOn = true;
+  gyroQ = null; gyroFirst = true; gyroOn = true; driftYaw = 0; prevCorr = null;
   addEventListener("deviceorientation", onOri);
   gyroBtn.classList.add("on");
   setTimeout(() => {
