@@ -98,7 +98,7 @@
 <div class="eye" id="eyeL"></div><div class="eye" id="eyeR"></div>
 <div id="rotate">Gire el celular en horizontal.<br><small>Si no gira, quite el bloqueo de rotación en el Centro de control.</small></div>
 <div id="vrsetup"><div class="box">
-  <h2>Gafas VR <small style="font-size:12px;color:#aaa;letter-spacing:0;text-transform:none">· versión 14-dic</small></h2>
+  <h2>Gafas VR <small style="font-size:12px;color:#aaa;letter-spacing:0;text-transform:none">· versión 14-dic B</small></h2>
   <div id="perf" class="ctrl">Fluidez: todavía no hay medición. Entre a VR, mueva la cabeza unos segundos, salga y vuelva a abrir esta pantalla.</div>
   <div class="warn" id="vr-home" hidden><b>Para que no se vean las pestañas de Safari:</b> toque el botón Compartir (cuadro con flecha) → <b>Agregar a pantalla de inicio</b>, y abra el recorrido desde ese ícono nuevo. Desde ahí se ve a pantalla completa.</div>
   <ol>
@@ -241,10 +241,22 @@ if (typeof cfg.lens === "boolean") cfg.lens = cfg.lens ? 100 : 0;
 if (!cfg.inch) cfg.inch = isIOS ? Math.round(screenDiag() / 163 * 100) / 100 : 6.5; // iPhone 163 ppp; Android: se calibra
 // Giroscopio: sí apenas llegue una lectura de giro; no solo después de ~30 lecturas sin giro (la primera puede venir vacía).
 let hasGyro = null, motionN = 0;
+// Velocidad de giro medida directamente por el giroscopio (más limpia que restar orientaciones), pasada al mundo.
+let gyroQ0 = null, gyroW = null, gyroWT = 0, agree = 0;
+function rotVec(q, v) { // v' = q v q⁻¹
+  const tx = 2 * (q[1] * v[2] - q[2] * v[1]), ty = 2 * (q[2] * v[0] - q[0] * v[2]), tz = 2 * (q[0] * v[1] - q[1] * v[0]);
+  return [v[0] + q[3] * tx + q[1] * tz - q[2] * ty, v[1] + q[3] * ty + q[2] * tx - q[0] * tz, v[2] + q[3] * tz + q[0] * ty - q[1] * tx];
+}
 addEventListener("devicemotion", e => {
-  if (hasGyro) return;
-  if (e.rotationRate && e.rotationRate.alpha != null) hasGyro = true;
-  else if (++motionN > 30) hasGyro = false;
+  const r = e.rotationRate;
+  if (!hasGyro) {
+    if (r && r.alpha != null) hasGyro = true;
+    else if (++motionN > 30) hasGyro = false;
+  }
+  if (!r || r.alpha == null || !gyroQ0) return;
+  // Ejes del giroscopio (W3C: alpha z, beta x, gamma y; grados/s) → ejes de este visor (x, z, −y), en rad/ms.
+  gyroW = rotVec(gyroQ0, [r.beta * rad / 1000, r.alpha * rad / 1000, -r.gamma * rad / 1000]);
+  gyroWT = performance.now();
 });
 const eyeL = document.getElementById("eyeL"), eyeR = document.getElementById("eyeR");
 let setupOpen = false, gyroT = 0;
@@ -274,8 +286,9 @@ function updOmega(span, a, b) {
 const PRED = 15;
 function predicted() {
   if (!splitOn) return gyroQ;
-  const h = Math.min(performance.now() - gyroT, 34) + PRED;
-  const r = omega.map(x => x * h), n = Math.hypot(r[0], r[1], r[2]);
+  const now = performance.now(), h = Math.min(now - gyroT, 34) + PRED;
+  const w = agree > 4 && gyroW && now - gyroWT < 100 ? gyroW : omega; // giroscopio directo si ya se comprobó que coincide
+  const r = [w[0] * h, w[1] * h, w[2] * h], n = Math.hypot(r[0], r[1], r[2]);
   if (n < 1e-5) return gyroQ;
   return qmul(qAxis([r[0] / n, r[1] / n, r[2] / n], Math.min(n, 6 * rad)), gyroQ);
 }
@@ -440,15 +453,24 @@ function onOri(e) {
   if (e.alpha == null) return;
   const orient = ((screen.orientation && screen.orientation.angle) ?? window.orientation ?? 0) * rad;
   let q = qmul(qmul(qAxis(Y, e.alpha * rad), qAxis(X, e.beta * rad)), qAxis(Z, -e.gamma * rad));
+  gyroQ0 = q; // orientación del cuerpo del celular (para pasar la velocidad del giroscopio al mundo)
   q = qmul(qmul(q, qAxis(X, -Math.PI / 2)), qAxis(Z, -orient));
-  // Suaviza el temblor del sensor (fuerte si el celular no tiene giroscopio); los giros grandes pasan casi sin demora.
-  if (gyroQ && !gyroFirst) {
+  // Sin giroscopio: suaviza el temblor de la brújula. Con giroscopio el dato ya es limpio: sin suavizado (cero demora).
+  if (gyroQ && !gyroFirst && !hasGyro) {
     const ang = 2 * Math.acos(Math.min(1, Math.abs(gyroQ[0] * q[0] + gyroQ[1] * q[1] + gyroQ[2] * q[2] + gyroQ[3] * q[3])));
-    const lo = hasGyro === false ? 0.08 : 0.55; // con giroscopio: casi sin demora (la demora marea)
+    const lo = hasGyro === false ? 0.08 : 0.55;
     q = qslerp(gyroQ, q, Math.min(1, Math.max(lo, ang / (12 * rad))));
   }
   const now = performance.now();
-  if (gyroQ && !gyroFirst) updOmega(now - gyroT, gyroQ, q); else omega = [0, 0, 0];
+  if (gyroQ && !gyroFirst) {
+    updOmega(now - gyroT, gyroQ, q);
+    // Comprueba que la velocidad del giroscopio coincide en dirección con el giro medido; solo así se usa.
+    const nO = Math.hypot(...omega), nG = gyroW ? Math.hypot(...gyroW) : 0;
+    if (nO > 0.0004 && nG > 0.0004 && now - gyroWT < 100) {
+      const d = (omega[0] * gyroW[0] + omega[1] * gyroW[1] + omega[2] * gyroW[2]) / (nO * nG);
+      agree = Math.max(-20, Math.min(20, agree + (d > 0.5 ? 1 : d < -0.5 ? -1 : 0)));
+    }
+  } else omega = [0, 0, 0];
   gyroQ = q; gyroT = now;
   if (gyroFirst) { yaw = yaw - heading(q); gyroFirst = false; } // conserva hacia dónde se estaba mirando
   dirty = true;
